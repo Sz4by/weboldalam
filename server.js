@@ -2,879 +2,996 @@ require('dotenv').config();
 
 const express = require('express');
 const axios = require('axios');
+const compression = require('compression');
 const path = require('path');
 const fs = require('fs');
-
-// ==========================================
-// SOCKS PROXY TÁMOGATÁS
-// Telepítés: npm install socks-proxy-agent
-// ==========================================
+const crypto = require('crypto');
 const { SocksProxyAgent } = require('socks-proxy-agent');
 
 const app = express();
-app.set('trust proxy', true); // Ha proxy vagy CDN (pl. Cloudflare) mögött futsz
+const VERSION = '2.0.0';
+
+// Render (és hasonló hoszting) egy proxy mögött fut: alapból 1 ugrást bízunk meg,
+// így az X-Forwarded-For fejlécet nem lehet tetszőlegesen hamisítani.
+const TRUST_PROXY_HOPS = parseInt(process.env.TRUST_PROXY_HOPS || '1', 10);
+app.set('trust proxy', Number.isNaN(TRUST_PROXY_HOPS) ? 1 : TRUST_PROXY_HOPS);
+app.disable('x-powered-by');
 
 // ==========================================
-// KONFIGURÁCIÓ ÉS VÁLTOZÓK
+// KONFIGURÁCIÓ (környezeti változók)
 // ==========================================
 const PORT = process.env.PORT || 3000;
-
-// Webhookok beolvasása
 const MAIN_WEBHOOK = process.env.MAIN_WEBHOOK;
-const ALERT_WEBHOOK = process.env.ALERT_WEBHOOK; // Belső logok (F12, Admin, Valós hibák)
-const REPORT_WEBHOOK = process.env.REPORT_WEBHOOK; // Támadások logja (Spam, Manipulált kérések)
-
-// Ha nincs külön PROXY_WEBHOOK, akkor az ALERT_WEBHOOK-ra küldi az infókat
+const ALERT_WEBHOOK = process.env.ALERT_WEBHOOK;
+const REPORT_WEBHOOK = process.env.REPORT_WEBHOOK;
 const PROXY_WEBHOOK = process.env.PROXY_WEBHOOK || process.env.ALERT_WEBHOOK;
-
 const PROXYCHECK_API_KEY = process.env.PROXYCHECK_API_KEY;
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD; // Jelszó az /admin oldalhoz
-const COUNTER_API_URL = process.env.COUNTER_API_URL; 
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+const COUNTER_API_URL = process.env.COUNTER_API_URL;
+const TRUST_CLOUDFLARE = process.env.TRUST_CLOUDFLARE === 'true';
+const IP_CACHE_MS = (parseFloat(process.env.IP_CACHE_HOURS || '24') || 24) * 60 * 60 * 1000;
+const PROXY_REFRESH_MS = (parseFloat(process.env.PROXY_REFRESH_HOURS || '6') || 6) * 60 * 60 * 1000;
+const DISABLE_AUTO_PROXY = process.env.DISABLE_AUTO_PROXY === 'true';
+const PROXY_LIST_URLS = (process.env.PROXY_LIST_URLS ||
+  'https://proxy-scraper.de/socks5.txt,https://proxy-scraper.de/http.txt')
+  .split(',').map(s => s.trim()).filter(Boolean);
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'szaby.is-a.dev')
+  .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+const LOG_EVERY_VISIT = process.env.LOG_EVERY_VISIT !== 'false'; // alapból minden látogatás naplózva
+// Geo lekérdezés alapból MINDIG proxyval megy. Direkt (proxy nélküli) lekérés
+// csak végső tartalék, ha egyetlen proxy sem működik; ALLOW_DIRECT_GEO=false
+// esetén soha nem kérdez direktben (inkább geo adat nélkül naplóz).
+const ALLOW_DIRECT_GEO = process.env.ALLOW_DIRECT_GEO !== 'false';
+const DATA_DIR = process.env.DATA_DIR || __dirname;
 
-// --- EGYEDI ÜZENET A NORMÁL LOGOKHOZ ---
-const EGYEDI_UZENET = ">>> **SZABY RENDSZER AKTÍV!** Új látogató a rendszeren. Minden védelem éles.";
+const EGYEDI_UZENET = '>>> **SZABY RENDSZER AKTÍV!** Új látogató a rendszeren. Minden védelem éles.';
 
-// --- GLOBÁLIS VÁLTOZÓ A JELENLEGI "MŰKÖDŐ" PROXYNAK (Sticky Logic) ---
-// Ez tárolja az aktuálisat, amit épp használunk, hogy ne ugráljon
-let CURRENT_MASTER_PROXY = null; 
-let proxyList = []; // Ez a teljes lista a memóriában
-
-
-/* ==========================================================
-   SEGÉDFÜGGVÉNY: PROXY ÁLLAPOT KÜLDÉSE DISCORDRA
-   ========================================================== */
-async function logProxyStatus(title, message, color) {
-    if (!PROXY_WEBHOOK) return;
-    
-    try {
-        await axios.post(PROXY_WEBHOOK, {
-            username: "Proxy Monitor",
-            embeds: [{
-                title: title,
-                description: message,
-                color: color, 
-                footer: { 
-                    text: `Rendszeridő: ${new Date().toLocaleTimeString()}` 
-                }
-            }]
-        });
-    } catch (e) { 
-        console.error("Webhook küldési hiba:", e.message); 
-    }
-}
-
-
-/* ==========================================================
-   PROXY KONFIGURÁLÓ FÜGGVÉNY (HTTP, HTTPS, SOCKS4/5, AUTH)
-   ========================================================== */
-function getProxyConfig(proxyStr) {
-    if (!proxyStr) return null;
-    
-    let protocol = 'http';
-    let cleanStr = proxyStr;
-
-    // Ha van előtag (pl. socks5://), leválasztjuk
-    if (proxyStr.includes('://')) {
-        const split = proxyStr.split('://');
-        protocol = split[0];
-        cleanStr = split[1];
-    }
-
-    const parts = cleanStr.split(':');
-    if (parts.length < 2) return null;
-
-    const host = parts[0];
-    const port = parseInt(parts[1]);
-    const username = parts[2] || null;
-    const password = parts[3] || null;
-
-    // SOCKS PROXY KEZELÉS
-    if (protocol.startsWith('socks')) {
-        let socksUrl = `${protocol}://`;
-        
-        if (username && password) {
-            socksUrl += `${username}:${password}@`;
-        }
-        
-        socksUrl += `${host}:${port}`;
-        
-        const agent = new SocksProxyAgent(socksUrl);
-        return { 
-            httpAgent: agent, 
-            httpsAgent: agent 
-        };
-    }
-
-    // HTTP/HTTPS PROXY KEZELÉS (Sima Axios config)
-    const axiosConfig = {
-        proxy: { 
-            protocol: 'http', 
-            host: host, 
-            port: port 
-        }
-    };
-
-    if (username && password) {
-        axiosConfig.proxy.auth = { 
-            username: username, 
-            password: password 
-        };
-    }
-
-    return axiosConfig;
-}
-
-
-/* ==========================================================
-   LISTA KEZELÉS & HÁTTÉRFOLYAMAT
-   ========================================================== */
-function loadProxiesFromFile() {
-    try {
-        if (fs.existsSync('proxies.txt')) {
-            const content = fs.readFileSync('proxies.txt', 'utf8');
-            return content.split('\n')
-                .map(l => l.trim())
-                .filter(l => l.length > 0);
-        }
-    } catch (err) { 
-        console.log("Hiba a fájl olvasásakor:", err.message); 
-    }
-    return [];
-}
-
-// Kezdő betöltés
-proxyList = loadProxiesFromFile();
-
-
-async function checkProxiesInBackground() {
-    // Mindig frissítjük a listát a fájlból, hátha a felhasználó módosította közben
-    const rawList = loadProxiesFromFile();
-    
-    // Ha a jelenlegi Master Proxyt törölték a fájlból, felejtsük el, hogy ne használjunk olyat ami már nincs
-    if (CURRENT_MASTER_PROXY && !rawList.includes(CURRENT_MASTER_PROXY)) {
-        console.log("⚠️ A jelenlegi Master Proxyt törölték a fájlból, leváltás...");
-        CURRENT_MASTER_PROXY = null;
-    }
-
-    proxyList = rawList;
-
-    if (rawList.length > 0) {
-        // Itt nem logolunk minden percben, csak ha hiba van, vagy változás
-        // console.log(`🔄 [Háttér] Proxy lista frissítve (${rawList.length} db). Jelenlegi Master: ${CURRENT_MASTER_PROXY || 'Nincs (Keresés alatt)'}`);
-    } else {
-        console.log("⚠️ FIGYELEM: A proxies.txt üres vagy nem található!");
-    }
-    
-    // 5 percenként fut le újra a fájl beolvasása
-    scheduleNextProxyCheck();
-}
-
-function scheduleNextProxyCheck() {
-    setTimeout(checkProxiesInBackground, 5 * 60 * 1000); 
-}
-
-// Indítás után 5 másodperccel induljon a háttérfolyamat
-setTimeout(checkProxiesInBackground, 5000);
-
-
-/* ==========================================================
-   RÉSZLETES GEO LOG LISTÁK (TELJES ADATOKKAL)
-   ========================================================== */
-
-function formatGeoDataTeljes(geo) {
-  return (
-    `**IP-cím:** ${geo.ip || 'Ismeretlen'}\n` +
-    `**Sikeres lekérdezés:** ${geo.success || 'Ismeretlen'}\n` +
-    `**Típus:** ${geo.type || 'Ismeretlen'}\n` +
-    `**Kontinens:** ${geo.continent || 'Ismeretlen'}\n` +
-    `**Kontinens kód:** ${geo.continent_code || 'Ismeretlen'}\n` +
-    `**Ország:** ${geo.country || 'Ismeretlen'}\n` +
-    `**Országkód:** ${geo.country_code || 'Ismeretlen'}\n` +
-    `**Ország zászló:** ${geo.country_flag || 'Ismeretlen'}\n` +
-    `**Főváros:** ${geo.country_capital || 'Ismeretlen'}\n` +
-    `**Ország hívószám:** ${geo.country_phone || 'Ismeretlen'}\n` +
-    `**Szomszédos országok:** ${geo.country_neighbours || 'Ismeretlen'}\n` +
-    `**Régió:** ${geo.region || 'Ismeretlen'}\n` +
-    `**Város:** ${geo.city || 'Ismeretlen'}\n` +
-    `**Szélesség:** ${geo.latitude || 'Ismeretlen'}\n` +
-    `**Hosszúság:** ${geo.longitude || 'Ismeretlen'}\n` +
-    `**ASN:** ${geo.asn || 'Ismeretlen'}\n` +
-    `**Szervezet:** ${geo.org || 'Ismeretlen'}\n` +
-    `**Hálózat:** ${geo.isp || 'Ismeretlen'}\n` +
-    `**Időzóna:** ${geo.timezone || 'Ismeretlen'}\n` +
-    `**Időzóna neve:** ${geo.timezone_name || 'Ismeretlen'}\n` +
-    `**Időzóna nyári idő eltolás:** ${geo.timezone_dstOffset || 'Ismeretlen'}\n` +
-    `**Időzóna GMT eltolás:** ${geo.timezone_gmtOffset || 'Ismeretlen'}\n` +
-    `**Időzóna GMT:** ${geo.timezone_gmt || 'Ismeretlen'}\n` +
-    `**Valuta:** ${geo.currency || 'Ismeretlen'}\n` +
-    `**Valuta kód:** ${geo.currency_code || 'Ismeretlen'}\n` +
-    `**Valuta szimbólum:** ${geo.currency_symbol || 'Ismeretlen'}\n` +
-    `**Valuta árfolyam:** ${geo.currency_rates || 'Ismeretlen'}\n` +
-    `**Valuta többes:** ${geo.currency_plural || 'Ismeretlen'}\n`
-  );
-}
-
-function formatGeoDataVpn(geo) {
-  // VPN esetében is a teljes adatot kérjük, ahogy kérted
-  return (
-    `**IP-cím:** ${geo.ip || 'Ismeretlen'}\n` +
-    `**Sikeres lekérdezés:** ${geo.success || 'Ismeretlen'}\n` +
-    `**Típus:** ${geo.type || 'Ismeretlen'}\n` +
-    `**Kontinens:** ${geo.continent || 'Ismeretlen'}\n` +
-    `**Kontinens kód:** ${geo.continent_code || 'Ismeretlen'}\n` +
-    `**Ország:** ${geo.country || 'Ismeretlen'}\n` +
-    `**Országkód:** ${geo.country_code || 'Ismeretlen'}\n` +
-    `**Ország zászló:** ${geo.country_flag || 'Ismeretlen'}\n` +
-    `**Főváros:** ${geo.country_capital || 'Ismeretlen'}\n` +
-    `**Ország hívószám:** ${geo.country_phone || 'Ismeretlen'}\n` +
-    `**Szomszédos országok:** ${geo.country_neighbours || 'Ismeretlen'}\n` +
-    `**Régió:** ${geo.region || 'Ismeretlen'}\n` +
-    `**Város:** ${geo.city || 'Ismeretlen'}\n` +
-    `**Szélesség:** ${geo.latitude || 'Ismeretlen'}\n` +
-    `**Hosszúság:** ${geo.longitude || 'Ismeretlen'}\n` +
-    `**ASN:** ${geo.asn || 'Ismeretlen'}\n` +
-    `**Szervezet:** ${geo.org || 'Ismeretlen'}\n` +
-    `**Hálózat:** ${geo.isp || 'Ismeretlen'}\n` +
-    `**Időzóna:** ${geo.timezone || 'Ismeretlen'}\n` +
-    `**Időzóna neve:** ${geo.timezone_name || 'Ismeretlen'}\n` +
-    `**Időzóna nyári idő eltolás:** ${geo.timezone_dstOffset || 'Ismeretlen'}\n` +
-    `**Időzóna GMT eltolás:** ${geo.timezone_gmtOffset || 'Ismeretlen'}\n` +
-    `**Időzóna GMT:** ${geo.timezone_gmt || 'Ismeretlen'}\n` +
-    `**Valuta:** ${geo.currency || 'Ismeretlen'}\n` +
-    `**Valuta kód:** ${geo.currency_code || 'Ismeretlen'}\n` +
-    `**Valuta szimbólum:** ${geo.currency_symbol || 'Ismeretlen'}\n` +
-    `**Valuta árfolyam:** ${geo.currency_rates || 'Ismeretlen'}\n` +
-    `**Valuta többes:** ${geo.currency_plural || 'Ismeretlen'}\n`
-  );
-}
-
-function formatGeoDataReport(geo, pageUrl) {
-  // Riport esetében is a teljes adat
-  return (
-    (pageUrl ? `**Oldal:** ${pageUrl}\n` : '') +
-    `**IP-cím:** ${geo.ip || 'Ismeretlen'}\n` +
-    `**Sikeres lekérdezés:** ${geo.success || 'Ismeretlen'}\n` +
-    `**Típus:** ${geo.type || 'Ismeretlen'}\n` +
-    `**Kontinens:** ${geo.continent || 'Ismeretlen'}\n` +
-    `**Kontinens kód:** ${geo.continent_code || 'Ismeretlen'}\n` +
-    `**Ország:** ${geo.country || 'Ismeretlen'}\n` +
-    `**Országkód:** ${geo.country_code || 'Ismeretlen'}\n` +
-    `**Ország zászló:** ${geo.country_flag || 'Ismeretlen'}\n` +
-    `**Főváros:** ${geo.country_capital || 'Ismeretlen'}\n` +
-    `**Ország hívószám:** ${geo.country_phone || 'Ismeretlen'}\n` +
-    `**Szomszédos országok:** ${geo.country_neighbours || 'Ismeretlen'}\n` +
-    `**Régió:** ${geo.region || 'Ismeretlen'}\n` +
-    `**Város:** ${geo.city || 'Ismeretlen'}\n` +
-    `**Szélesség:** ${geo.latitude || 'Ismeretlen'}\n` +
-    `**Hosszúság:** ${geo.longitude || 'Ismeretlen'}\n` +
-    `**ASN:** ${geo.asn || 'Ismeretlen'}\n` +
-    `**Szervezet:** ${geo.org || 'Ismeretlen'}\n` +
-    `**Hálózat:** ${geo.isp || 'Ismeretlen'}\n` +
-    `**Időzóna:** ${geo.timezone || 'Ismeretlen'}\n` +
-    `**Időzóna neve:** ${geo.timezone_name || 'Ismeretlen'}\n` +
-    `**Időzóna nyári idő eltolás:** ${geo.timezone_dstOffset || 'Ismeretlen'}\n` +
-    `**Időzóna GMT eltolás:** ${geo.timezone_gmtOffset || 'Ismeretlen'}\n` +
-    `**Időzóna GMT:** ${geo.timezone_gmt || 'Ismeretlen'}\n` +
-    `**Valuta:** ${geo.currency || 'Ismeretlen'}\n` +
-    `**Valuta kód:** ${geo.currency_code || 'Ismeretlen'}\n` +
-    `**Valuta szimbólum:** ${geo.currency_symbol || 'Ismeretlen'}\n` +
-    `**Valuta árfolyam:** ${geo.currency_rates || 'Ismeretlen'}\n` +
-    `**Valuta többes:** ${geo.currency_plural || 'Ismeretlen'}\n`
-  );
-}
-
-
-/* ==========================================================
-   OKOS GEO LEKÉRDEZÉS (TAPADÓS / STICKY LOGIKA)
-   ========================================================== */
-async function getGeo(ip) {
-    
-    // 1. LÉPÉS: Próbáljuk a JELENLEGI MŰKÖDŐ (MASTER) proxyt
-    // Ha már van egy kiválasztott proxy, ami eddig jó volt, azt használjuk
-    if (CURRENT_MASTER_PROXY) {
-        const config = getProxyConfig(CURRENT_MASTER_PROXY);
-        
-        if (config) {
-            try {
-                // Adunk neki 4 másodpercet
-                config.timeout = 4000;
-                
-                const geo = await axios.get(`https://ipwhois.app/json/${ip}`, config);
-                
-                // Ha sikerült, visszatérünk. NEM váltunk proxyt. 
-                // Így ugyanazt használjuk, amíg meg nem hal.
-                if (geo.data && geo.data.success !== false) {
-                    return geo.data;
-                } else {
-                    throw new Error("API hiba vagy Rate limit");
-                }
-            } catch (err) {
-                console.log(`❌ A Master Proxy (${CURRENT_MASTER_PROXY}) kiesett vagy hiba történt. Új keresése...`);
-                
-                // Logoljuk Discordra, hogy mi történt
-                await logProxyStatus(
-                    "⚠️ Proxy Csere (Hiba miatt)",
-                    `**A régi proxy kiesett:** \`${CURRENT_MASTER_PROXY}\`\n**Ok:** ${err.message}\n**Akció:** A rendszer azonnal új proxyt keres...`,
-                    0xffa500 // Narancs szín
-                );
-                
-                // Töröljük a jelenlegit, hogy a kód tovább fusson és keressen újat
-                CURRENT_MASTER_PROXY = null; 
-            }
-        }
-    }
-
-    // 2. LÉPÉS: Ha nincs Master Proxy (vagy az előbb halt meg), keresünk egy újat a listából
-    const maxRetries = 10; // Maximum 10 proxyt próbálunk végig, mielőtt feladnánk
-    
-    for (let i = 0; i < maxRetries; i++) {
-        if (proxyList.length === 0) break;
-        
-        // Véletlenszerű jelölt választása
-        const candidate = proxyList[Math.floor(Math.random() * proxyList.length)];
-        const config = getProxyConfig(candidate);
-        
-        if (!config) continue;
-
-        try {
-            console.log(`🔍 Új jelölt tesztelése: ${candidate}...`);
-            config.timeout = 4000;
-            
-            const geo = await axios.get(`https://ipwhois.app/json/${ip}`, config);
-
-            if (geo.data && geo.data.success !== false) {
-                // SIKER! Megvan az új Master Proxy!
-                CURRENT_MASTER_PROXY = candidate;
-                console.log(`✅ ÚJ MASTER PROXY BEÁLLÍTVA: ${candidate}`);
-                
-                // Értesítés a Discordra az új stabil proxyról
-                await logProxyStatus(
-                    "✅ Új Stabil Proxy Beállítva",
-                    `A rendszer talált egy működő proxyt és mostantól ezt használja minden kéréshez (amíg működik).\n\n**Kiválasztott Proxy:** \`${candidate}\``,
-                    0x00ff00 // Zöld szín
-                );
-
-                return geo.data;
-            }
-        } catch (err) {
-            // Ez a jelölt nem volt jó, csendben továbbmegyünk a következőre
-        }
-    }
-
-    // 3. LÉPÉS: Ha minden kötél szakad (nincs proxy vagy mind a 10 rossz volt)
-    try {
-        console.log("⚠️ Minden proxy teszt sikertelen, direkt lekérés következik...");
-        
-        await logProxyStatus(
-            "🚨 MINDEN PROXY SIKERTELEN!",
-            "A rendszer nem tudott proxyn keresztül kapcsolódni.\n**Akció:** Átváltás SAJÁT IP-re (Direkt mód).",
-            0xff0000 // Piros szín
-        );
-        
-        const geo = await axios.get(`https://ipwhois.app/json/${ip}`, { timeout: 5000 });
-        return geo.data || {};
-    } catch (err) {
-        return {};
-    }
-}
-
-
-/* ==========================================================
-   EGYÉB FÜGGVÉNYEK (ADMIN, VÉDELEM, IP KEZELÉS)
-   ========================================================== */
-
-// Anti-Scraper Middleware
-app.use((req, res, next) => {
-  const ua = (req.headers['user-agent'] || '').toLowerCase();
-  
-  const forbiddenAgents = [
-      'curl', 
-      'wget', 
-      'python', 
-      'libwww-perl', 
-      'httpclient', 
-      'axios', 
-      'httrack', 
-      'webcopier', 
-      'cybergap', 
-      'sqlmap', 
-      'nmap', 
-      'whatweb', 
-      'nikto', 
-      'paros', 
-      'webscrab', 
-      'netcraft', 
-      'mj12bot', 
-      'ahrefs', 
-      'semrush', 
-      'dotbot', 
-      'rogue', 
-      'go-http-client'
-  ];
-  
-  if (forbiddenAgents.some(bot => ua.includes(bot)) || !ua) {
-      console.log(`🛑 Blokkolt Scraping Kísérlet: ${ua} IP: ${req.ip}`);
-      return res.status(403).json({
-          error: "ACCESS_DENIED",
-          message: "A te eszközöd/botod ki van tiltva erről a szerverről.",
-          your_ip: req.ip
-      });
+// Induláskori env ellenőrzés: figyelmeztetünk, de elindulunk hiányzó értékekkel is.
+function checkEnv() {
+  const missing = [];
+  if (!MAIN_WEBHOOK) missing.push('MAIN_WEBHOOK (látogató naplózás kikapcsolva)');
+  if (!ALERT_WEBHOOK) missing.push('ALERT_WEBHOOK (riasztások kikapcsolva)');
+  if (!REPORT_WEBHOOK) missing.push('REPORT_WEBHOOK (támadás napló az ALERT-re megy)');
+  if (!PROXYCHECK_API_KEY) missing.push('PROXYCHECK_API_KEY (VPN ellenőrzés 100/nap limittel megy)');
+  if (!ADMIN_PASSWORD) missing.push('ADMIN_PASSWORD (admin felület LETILTVA)');
+  if (missing.length) {
+    console.warn('⚠️ Hiányzó környezeti változók:\n  - ' + missing.join('\n  - '));
+  } else {
+    console.log('✅ Minden fontos környezeti változó be van állítva.');
   }
-  
-  next();
-});
+}
 
+// ==========================================
+// SEGÉDFÜGGVÉNYEK
+// ==========================================
 function normalizeIp(ip) {
   if (!ip) return '';
+  ip = String(ip).trim();
   if (ip.startsWith('::ffff:')) ip = ip.slice(7);
   if (ip === '::1') ip = '127.0.0.1';
   return ip.toLowerCase();
 }
 
 function getClientIp(req) {
-  let ip = req.headers['cf-connecting-ip'] || 
-           req.headers['x-real-ip'] || 
-           (req.headers['x-forwarded-for'] ? req.headers['x-forwarded-for'].split(',')[0].trim() : '') || 
-           (req.socket.remoteAddress || '');
-  console.log("Received IP: ", ip);
-  return normalizeIp(ip);
+  // A cf-connecting-ip fejlécet csak akkor hisszük el, ha tényleg Cloudflare mögött futunk.
+  if (TRUST_CLOUDFLARE && req.headers['cf-connecting-ip']) {
+    return normalizeIp(req.headers['cf-connecting-ip']);
+  }
+  return normalizeIp(req.ip || req.socket.remoteAddress || '');
 }
 
-const WHITELISTED_IPS = (process.env.ALLOWED_VPN_IPS || '').split(',').map(s => normalizeIp(s.trim())).filter(Boolean);
-const MY_IPS = (process.env.MY_IP || '').split(',').map(s => normalizeIp(s.trim())).filter(Boolean);
+function isPrivateIp(ip) {
+  if (!ip) return true;
+  if (ip === '127.0.0.1' || ip.startsWith('127.') || ip.startsWith('10.') ||
+      ip.startsWith('192.168.') || ip.startsWith('169.254.')) return true;
+  const m = ip.match(/^172\.(\d+)\./);
+  if (m && +m[1] >= 16 && +m[1] <= 31) return true;
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80')) return true;
+  return false;
+}
 
-// Tiltás kezelés (Memória alapú)
-const bannedIPs = new Map(); 
+const WHITELISTED_IPS = (process.env.ALLOWED_VPN_IPS || '')
+  .split(',').map(s => normalizeIp(s)).filter(Boolean);
+const MY_IPS = (process.env.MY_IP || '')
+  .split(',').map(s => normalizeIp(s)).filter(Boolean);
+
+async function postWebhook(url, payload) {
+  if (!url) return;
+  try {
+    await axios.post(url, payload, { timeout: 8000 });
+  } catch (e) {
+    console.error('Webhook küldési hiba:', e.message);
+  }
+}
+
+// Async route hibák elkapása, hogy egy hiba ne állítsa le a szervert.
+const asyncHandler = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// ==========================================
+// PROXY KEZELÉS
+// A geo lekérdezés (ipwhois.app) proxyval megy, hogy a napi limit
+// ne a szerver saját IP-jét terhelje. A lista kézi (proxies.txt) és
+// automatikusan frissülő nyilvános listák egyesítése.
+// ==========================================
+let proxyPool = [];            // összes ismert proxy (string)
+let CURRENT_MASTER_PROXY = null;
+let lastProxyNotifyAt = 0;
+// Limitet elért proxyk: proxy -> meddig ne használjuk újra (24 óra).
+// Az ipwhois napi limitje a lekérdező (proxy) IP-jére vonatkozik, ezért
+// limit esetén másik proxyra kell váltani, és a kimerültet pihentetni.
+const exhaustedProxies = new Map();
+const EXHAUSTED_PROXY_MS = 24 * 60 * 60 * 1000;
+// Hálózati hibát adó proxyk rövid pihentetése, hogy ne próbáljuk újra
+// minden látogatónál ugyanazt a halott proxyt.
+const failedProxies = new Map(); // proxy -> meddig kerüljük
+const FAILED_PROXY_MS = 10 * 60 * 1000;
+// Egy látogatói IP geo lekérdezésénél legfeljebb ennyi proxyt próbálunk ki
+// egymás után (limit/hiba esetén mindig a következővel folytatjuk).
+const GEO_MAX_PROXY_ATTEMPTS = 10;
+
+function isProxyExhausted(proxyStr) {
+  const until = exhaustedProxies.get(proxyStr);
+  if (!until) return false;
+  if (Date.now() >= until) { exhaustedProxies.delete(proxyStr); return false; }
+  return true;
+}
+
+function markProxyExhausted(proxyStr) {
+  exhaustedProxies.set(proxyStr, Date.now() + EXHAUSTED_PROXY_MS);
+  failedProxies.delete(proxyStr);
+  if (CURRENT_MASTER_PROXY === proxyStr) CURRENT_MASTER_PROXY = null;
+}
+
+function isProxyRecentlyFailed(proxyStr) {
+  const until = failedProxies.get(proxyStr);
+  if (!until) return false;
+  if (Date.now() >= until) { failedProxies.delete(proxyStr); return false; }
+  return true;
+}
+
+// ipwhois limit-válasz felismerése: HTTP 429, vagy success:false olyan
+// üzenettel, ami limitre utal (pl. "limit", "too many requests", "quota").
+function isGeoLimitResponse(status, data) {
+  if (status === 429) return true;
+  if (!data || typeof data !== 'object') return false;
+  if (data.success !== false) return false;
+  const text = [data.message, data.error, data.msg]
+    .filter(v => typeof v === 'string').join(' ');
+  return /limit|too many|quota|rate|exceed/i.test(text);
+}
+
+function getProxyConfig(proxyStr) {
+  if (!proxyStr) return null;
+  let protocol = 'http';
+  let cleanStr = proxyStr;
+  if (proxyStr.includes('://')) {
+    const split = proxyStr.split('://');
+    protocol = split[0].toLowerCase();
+    cleanStr = split[1];
+  }
+  const parts = cleanStr.split(':');
+  if (parts.length < 2) return null;
+  const host = parts[0];
+  const port = parseInt(parts[1], 10);
+  if (!host || !port) return null;
+  const username = parts[2] || null;
+  const password = parts[3] || null;
+
+  if (protocol.startsWith('socks')) {
+    let socksUrl = `${protocol}://`;
+    if (username && password) {
+      socksUrl += `${encodeURIComponent(username)}:${encodeURIComponent(password)}@`;
+    }
+    socksUrl += `${host}:${port}`;
+    const agent = new SocksProxyAgent(socksUrl);
+    return { httpAgent: agent, httpsAgent: agent, proxy: false };
+  }
+  const axiosConfig = { proxy: { protocol: 'http', host, port } };
+  if (username && password) axiosConfig.proxy.auth = { username, password };
+  return axiosConfig;
+}
+
+function loadProxiesFromFile() {
+  try {
+    const file = path.join(__dirname, 'proxies.txt');
+    if (fs.existsSync(file)) {
+      return fs.readFileSync(file, 'utf8')
+        .split('\n').map(l => l.trim()).filter(Boolean);
+    }
+  } catch (err) {
+    console.log('Hiba a proxies.txt olvasásakor:', err.message);
+  }
+  return [];
+}
+
+// Nyilvános lista parse-olása: soronként ip:port, a lista típusa alapján előtaggal.
+function parseProxyList(text, listUrl) {
+  const isSocks = /socks/i.test(listUrl || '');
+  const out = [];
+  for (const line of String(text).split('\n')) {
+    const entry = line.trim();
+    if (!entry) continue;
+    if (/^(socks4|socks5|https?):\/\//i.test(entry)) {
+      if (/^[\w.-]+:\d{1,5}$/.test(entry.split('://')[1] || '')) out.push(entry);
+    } else if (/^[\w.-]+:\d{1,5}$/.test(entry)) {
+      out.push(isSocks ? `socks5://${entry}` : entry);
+    }
+  }
+  return out;
+}
+
+async function logProxyStatus(title, message, color) {
+  // Spam védelem: legfeljebb félóránként egy proxy értesítés.
+  const now = Date.now();
+  if (now - lastProxyNotifyAt < 30 * 60 * 1000) return;
+  lastProxyNotifyAt = now;
+  await postWebhook(PROXY_WEBHOOK, {
+    username: 'Proxy Monitor',
+    embeds: [{
+      title,
+      description: message,
+      color,
+      footer: { text: `Rendszeridő: ${new Date().toLocaleTimeString()}` }
+    }]
+  });
+}
+
+// Egy proxy tesztelése fix, nem látogatói IP-vel, rövid timeouttal.
+// Így a teszt nem a látogatók adataival égeti a limitet.
+async function testProxy(proxyStr) {
+  if (isProxyExhausted(proxyStr)) return null;
+  const config = getProxyConfig(proxyStr);
+  if (!config) return null;
+  config.timeout = 3500;
+  config.validateStatus = () => true; // a 429-et is válaszként kezeljük, nem hibaként
+  const started = Date.now();
+  try {
+    const res = await axios.get('https://ipwhois.app/json/8.8.8.8', config);
+    if (isGeoLimitResponse(res.status, res.data)) {
+      // Ez a proxy elérte a napi ipwhois limitet: 24 órára pihentetjük.
+      console.log(`⛔ Proxy elérte az ipwhois napi limitet, 24 órára kihagyva: ${proxyStr}`);
+      markProxyExhausted(proxyStr);
+      return null;
+    }
+    if (res.data && res.data.success !== false) return Date.now() - started;
+  } catch { /* nem működik */ }
+  return null;
+}
+
+async function refreshProxyPool() {
+  const manual = loadProxiesFromFile();
+  let auto = [];
+  if (!DISABLE_AUTO_PROXY) {
+    for (const url of PROXY_LIST_URLS) {
+      try {
+        const res = await axios.get(url, { timeout: 10000, responseType: 'text' });
+        auto = auto.concat(parseProxyList(res.data, url));
+      } catch (err) {
+        console.log(`Proxy lista letöltési hiba (${url}):`, err.message);
+      }
+    }
+  }
+  // Kézi lista elöl, duplikáció nélkül, ésszerű méretben.
+  proxyPool = [...new Set([...manual, ...auto])].slice(0, 400);
+  console.log(`🔄 Proxy lista frissítve: ${proxyPool.length} db (kézi: ${manual.length}, automatikus: ${auto.length})`);
+
+  if (proxyPool.length === 0) {
+    CURRENT_MASTER_PROXY = null;
+    return;
+  }
+  // Ragadós logika: ha a jelenlegi master még működik, marad.
+  if (CURRENT_MASTER_PROXY && isProxyExhausted(CURRENT_MASTER_PROXY)) {
+    CURRENT_MASTER_PROXY = null;
+  }
+  if (CURRENT_MASTER_PROXY && proxyPool.includes(CURRENT_MASTER_PROXY)) {
+    if (await testProxy(CURRENT_MASTER_PROXY) !== null) return;
+    console.log('⚠️ A jelenlegi Master Proxy nem válaszol, újat keresek...');
+  }
+  // Korlátozott számú jelölt tesztelése párhuzamosan, a leggyorsabb nyer.
+  // A limitet elért (kimerült) proxykat nem teszteljük újra.
+  const candidates = proxyPool.filter(p => !isProxyExhausted(p))
+    .sort(() => Math.random() - 0.5).slice(0, 12);
+  const results = [];
+  const queue = [...candidates];
+  async function worker() {
+    while (queue.length) {
+      const candidate = queue.shift();
+      const latency = await testProxy(candidate);
+      if (latency !== null) results.push({ candidate, latency });
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (results.length) {
+    results.sort((a, b) => a.latency - b.latency);
+    const best = results[0].candidate;
+    if (best !== CURRENT_MASTER_PROXY) {
+      CURRENT_MASTER_PROXY = best;
+      console.log(`✅ ÚJ MASTER PROXY: ${best} (${results[0].latency} ms)`);
+      logProxyStatus('✅ Új Stabil Proxy Beállítva',
+        `A rendszer talált egy működő proxyt és mostantól ezt használja.\n\n**Kiválasztott Proxy:** \`${best}\``,
+        0x00ff00);
+    }
+  } else {
+    CURRENT_MASTER_PROXY = null;
+    console.log(ALLOW_DIRECT_GEO
+      ? '⚠️ Egy tesztelt proxy sem működött, végső esetben direkt lekérés lesz.'
+      : '⚠️ Egy tesztelt proxy sem működött, geo adat nélkül naplózunk (ALLOW_DIRECT_GEO=false).');
+  }
+}
+
+function scheduleProxyRefresh() {
+  setTimeout(async () => {
+    try { await refreshProxyPool(); } catch (e) { console.error('Proxy frissítési hiba:', e.message); }
+    scheduleProxyRefresh();
+  }, PROXY_REFRESH_MS).unref?.();
+}
+
+// ==========================================
+// GEO + VPN ELLENŐRZÉS GYORSÍTÓTÁRRAL
+// Ugyanazt az IP-t a gyorsítótár ideje alatt csak egyszer kérdezzük le,
+// így a napi limiteket sokkal nehezebb elérni.
+// ==========================================
+function formatGeoData(geo, pageUrl) {
+  const g = geo || {};
+  return (
+    (pageUrl ? `**Oldal:** ${pageUrl}\n` : '') +
+    `**IP-cím:** ${g.ip || 'Ismeretlen'}\n` +
+    `**Sikeres lekérdezés:** ${g.success ?? 'Ismeretlen'}\n` +
+    `**Típus:** ${g.type || 'Ismeretlen'}\n` +
+    `**Kontinens:** ${g.continent || 'Ismeretlen'}\n` +
+    `**Kontinens kód:** ${g.continent_code || 'Ismeretlen'}\n` +
+    `**Ország:** ${g.country || 'Ismeretlen'}\n` +
+    `**Országkód:** ${g.country_code || 'Ismeretlen'}\n` +
+    `**Ország zászló:** ${g.country_flag || 'Ismeretlen'}\n` +
+    `**Főváros:** ${g.country_capital || 'Ismeretlen'}\n` +
+    `**Ország hívószám:** ${g.country_phone || 'Ismeretlen'}\n` +
+    `**Szomszédos országok:** ${g.country_neighbours || 'Ismeretlen'}\n` +
+    `**Régió:** ${g.region || 'Ismeretlen'}\n` +
+    `**Város:** ${g.city || 'Ismeretlen'}\n` +
+    `**Szélesség:** ${g.latitude ?? 'Ismeretlen'}\n` +
+    `**Hosszúság:** ${g.longitude ?? 'Ismeretlen'}\n` +
+    `**ASN:** ${g.asn || 'Ismeretlen'}\n` +
+    `**Szervezet:** ${g.org || 'Ismeretlen'}\n` +
+    `**Hálózat:** ${g.isp || 'Ismeretlen'}\n` +
+    `**Időzóna:** ${g.timezone || 'Ismeretlen'}\n` +
+    `**Időzóna neve:** ${g.timezone_name || 'Ismeretlen'}\n` +
+    `**Időzóna nyári idő eltolás:** ${g.timezone_dstOffset ?? 'Ismeretlen'}\n` +
+    `**Időzóna GMT eltolás:** ${g.timezone_gmtOffset ?? 'Ismeretlen'}\n` +
+    `**Időzóna GMT:** ${g.timezone_gmt || 'Ismeretlen'}\n` +
+    `**Valuta:** ${g.currency || 'Ismeretlen'}\n` +
+    `**Valuta kód:** ${g.currency_code || 'Ismeretlen'}\n` +
+    `**Valuta szimbólum:** ${g.currency_symbol || 'Ismeretlen'}\n` +
+    `**Valuta árfolyam:** ${g.currency_rates ?? 'Ismeretlen'}\n` +
+    `**Valuta többes:** ${g.currency_plural || 'Ismeretlen'}\n`
+  );
+}
+
+// Geo lekérdezés MINDIG proxyval: a master proxyval kezdünk, limit vagy
+// hálózati hiba esetén ugyanazt a látogatói IP-t a következő proxyval
+// próbáljuk újra, legfeljebb GEO_MAX_PROXY_ATTEMPTS proxyn keresztül.
+// Direkt (proxy nélküli) lekérés csak akkor van, ha egyetlen proxy sem
+// működik, és az ALLOW_DIRECT_GEO nincs false-ra állítva.
+// A httpGet paraméter teszteléshez injektálható (mock), élesben axios.get.
+async function fetchGeo(ip, httpGet = axios.get) {
+  const url = `https://ipwhois.app/json/${ip}`;
+  // Sorrend: master elöl, utána a többi proxy véletlen sorrendben.
+  // A limitet elért proxykat kihagyjuk; a nemrég hibázottakat is, kivéve
+  // ha csak azok maradnának.
+  const rest = proxyPool.filter(p => p !== CURRENT_MASTER_PROXY && !isProxyExhausted(p));
+  const fresh = rest.filter(p => !isProxyRecentlyFailed(p));
+  const shuffled = (fresh.length ? fresh : rest).sort(() => Math.random() - 0.5);
+  const order = [];
+  if (CURRENT_MASTER_PROXY && !isProxyExhausted(CURRENT_MASTER_PROXY)) {
+    order.push(CURRENT_MASTER_PROXY);
+  }
+  for (const p of shuffled) {
+    if (order.length >= GEO_MAX_PROXY_ATTEMPTS) break;
+    order.push(p);
+  }
+
+  let switchedDueToLimit = false;
+  for (const proxyStr of order) {
+    const config = getProxyConfig(proxyStr);
+    if (!config) continue;
+    config.timeout = 4000;
+    config.validateStatus = () => true; // a 429-et is válaszként kezeljük
+    let res;
+    try {
+      res = await httpGet(url, config);
+    } catch (err) {
+      // Hálózati hiba/timeout: ez a proxy most nem jó, jöhet a következő.
+      // Ha a hiba mögött 429-es válasz van, az limitnek számít.
+      if (err.response && isGeoLimitResponse(err.response.status, err.response.data)) {
+        console.log(`⛔ Proxy elérte az ipwhois napi limitet, váltás másikra: ${proxyStr}`);
+        markProxyExhausted(proxyStr);
+        switchedDueToLimit = true;
+        continue;
+      }
+      failedProxies.set(proxyStr, Date.now() + FAILED_PROXY_MS);
+      if (CURRENT_MASTER_PROXY === proxyStr) CURRENT_MASTER_PROXY = null;
+      continue;
+    }
+    if (isGeoLimitResponse(res.status, res.data)) {
+      // Napi limit ezen a proxyn: 24 órára pihentetjük, és ugyanazt a
+      // látogatói IP-t a következő proxyval kérdezzük le újra.
+      console.log(`⛔ Proxy elérte az ipwhois napi limitet, váltás másikra: ${proxyStr}`);
+      markProxyExhausted(proxyStr);
+      switchedDueToLimit = true;
+      continue;
+    }
+    if (res.data && res.data.success !== false) {
+      failedProxies.delete(proxyStr);
+      if (CURRENT_MASTER_PROXY !== proxyStr) {
+        CURRENT_MASTER_PROXY = proxyStr;
+        console.log(`✅ Master Proxy átállítva: ${proxyStr}`);
+        logProxyStatus(switchedDueToLimit ? '⛔ Proxy Limit — Váltás' : '⚠️ Proxy Csere',
+          (switchedDueToLimit
+            ? 'Az előző proxy elérte az ipwhois napi limitjét, a rendszer másik proxyra váltott.\n\n'
+            : 'A rendszer másik proxyra váltott.\n\n') +
+          `**Új Proxy:** \`${proxyStr}\``, 0xffa500);
+      }
+      return res.data;
+    }
+    // Egyéb sikertelen válasz (nem limit): következő proxy.
+    failedProxies.set(proxyStr, Date.now() + FAILED_PROXY_MS);
+    if (CURRENT_MASTER_PROXY === proxyStr) CURRENT_MASTER_PROXY = null;
+  }
+
+  // Egyetlen proxy sem adott geo adatot.
+  if (!ALLOW_DIRECT_GEO) {
+    console.log('⚠️ Nincs működő proxy, geo adat nélkül naplózunk (ALLOW_DIRECT_GEO=false).');
+    return { ip, success: false };
+  }
+  // Végső tartalék: direkt lekérés a szerver saját IP-jéről.
+  console.log('⚠️ Nincs működő proxy, végső esetben direkt geo lekérés a szerver IP-jéről.');
+  logProxyStatus('⚠️ Direkt Geo Lekérés',
+    'Egyetlen proxy sem működött, a geo lekérdezés kivételesen direktben, ' +
+    'a szerver saját IP-jéről ment. Ez a napi limitet a szerver IP-jén fogyasztja.',
+    0xff0000);
+  try {
+    const res = await httpGet(url, { timeout: 5000, validateStatus: () => true });
+    if (res.data && res.data.success !== false) return res.data;
+    return { ip, success: false };
+  } catch {
+    return { ip, success: false };
+  }
+}
+
+async function fetchVpn(ip) {
+  try {
+    const key = PROXYCHECK_API_KEY ? `key=${PROXYCHECK_API_KEY}&` : '';
+    const res = await axios.get(
+      `https://proxycheck.io/v2/${ip}?${key}vpn=1&asn=1&node=1`, { timeout: 5000 });
+    if (res.data && res.data[ip]) {
+      return res.data[ip].proxy === 'yes' || res.data[ip].type === 'VPN';
+    }
+  } catch { /* hiba esetén nem tiltunk */ }
+  return false;
+}
+
+const ipInfoCache = new Map(); // ip -> { geo, vpn, expires }
+const ipInfoInFlight = new Map();
+
+function getCachedIpInfo(ip) {
+  const entry = ipInfoCache.get(ip);
+  if (entry && Date.now() < entry.expires) return entry;
+  if (entry) ipInfoCache.delete(ip);
+  return null;
+}
+
+async function getIpInfo(ip) {
+  const cached = getCachedIpInfo(ip);
+  if (cached) return { ...cached, fromCache: true };
+  if (ipInfoInFlight.has(ip)) return ipInfoInFlight.get(ip);
+  const promise = (async () => {
+    const [geo, vpn] = await Promise.all([fetchGeo(ip), fetchVpn(ip)]);
+    const entry = { geo, vpn, expires: Date.now() + IP_CACHE_MS };
+    ipInfoCache.set(ip, entry);
+    ipInfoInFlight.delete(ip);
+    return { ...entry, fromCache: false };
+  })();
+  ipInfoInFlight.set(ip, promise);
+  return promise;
+}
+
+// ==========================================
+// TILTÁS KEZELÉS
+// ==========================================
+const bannedIPs = new Map(); // ip -> lejárat (24 órás tiltás, memóriában)
 const BAN_DURATION_MS = 24 * 60 * 60 * 1000;
 
-function isIpBanned(ip) { 
-    const until = bannedIPs.get(ip); 
-    if (!until) return false; 
-    if (Date.now() > until) { 
-        bannedIPs.delete(ip); 
-        return false; 
-    } 
-    return true; 
+function isIpBanned(ip) {
+  const until = bannedIPs.get(ip);
+  if (!until) return false;
+  if (Date.now() > until) { bannedIPs.delete(ip); return false; }
+  return true;
 }
+function banIp(ip) { bannedIPs.set(ip, Date.now() + BAN_DURATION_MS); }
+function unbanIp(ip) { bannedIPs.delete(ip); }
 
-function banIp(ip) { 
-    bannedIPs.set(ip, Date.now() + BAN_DURATION_MS); 
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, until] of bannedIPs) if (now > until) bannedIPs.delete(ip);
+  for (const [ip, entry] of ipInfoCache) if (now > entry.expires) ipInfoCache.delete(ip);
+}, 60 * 60 * 1000).unref?.();
+
+// Végleges tiltások fájlban (DATA_DIR/banned-permanent-ips.json)
+const permanentBanFile = path.join(DATA_DIR, 'banned-permanent-ips.json');
+let permanentBannedIPs = new Set();
+try {
+  const data = JSON.parse(fs.readFileSync(permanentBanFile, 'utf8'));
+  if (Array.isArray(data.ips)) permanentBannedIPs = new Set(data.ips.map(normalizeIp));
+} catch { /* nincs még fájl */ }
+
+function savePermanentBans() {
+  try {
+    fs.writeFileSync(permanentBanFile,
+      JSON.stringify({ ips: [...permanentBannedIPs] }, null, 2), 'utf8');
+  } catch (e) {
+    console.error('Végleges tiltások mentési hiba:', e.message);
+  }
 }
-
-function unbanIp(ip) { 
-    bannedIPs.delete(ip); 
-}
-
-// Takarító processz (lejárt banok törlése óránként)
-setInterval(() => { 
-    const now = Date.now(); 
-    for (const [ip, until] of bannedIPs.entries()) {
-        if (now > until) bannedIPs.delete(ip); 
-    }
-}, 60 * 60 * 1000);
 
 const badCombAttempts = new Map();
 const MAX_BAD_ATTEMPTS = 10;
 const ATTEMPT_RESET_MS = 24 * 60 * 60 * 1000;
-
 function recordBadAttempt(ip) {
   const data = badCombAttempts.get(ip) || { count: 0, firstAttempt: Date.now() };
-  if (Date.now() - data.firstAttempt > ATTEMPT_RESET_MS) { 
-      data.count = 0; 
-      data.firstAttempt = Date.now(); 
+  if (Date.now() - data.firstAttempt > ATTEMPT_RESET_MS) {
+    data.count = 0;
+    data.firstAttempt = Date.now();
   }
-  data.count++; 
-  badCombAttempts.set(ip, data); 
+  data.count++;
+  badCombAttempts.set(ip, data);
   return data.count;
 }
 
-// JSON fájl kezelés (Végleges Ban)
-function readBannedIPs() { 
-    try { 
-        return JSON.parse(fs.readFileSync('banned-permanent-ips.json', 'utf8')); 
-    } catch { 
-        return { ips: [] }; 
-    } 
+// ==========================================
+// LÁTOGATÓK + SAJÁT SZÁMLÁLÓ
+// ==========================================
+const recentVisitors = []; // { time, ip, page, country, city, vpn }
+function recordVisitor(entry) {
+  recentVisitors.unshift(entry);
+  if (recentVisitors.length > 100) recentVisitors.length = 100;
+  return entry;
 }
 
-function writeBannedIPs(bannedData) { 
-    fs.writeFileSync('banned-permanent-ips.json', JSON.stringify(bannedData, null, 2), 'utf8'); 
+const counterFile = path.join(DATA_DIR, 'counter-data.json');
+let counterData = { totalVisits: 0, days: {} };
+try {
+  const parsed = JSON.parse(fs.readFileSync(counterFile, 'utf8'));
+  if (parsed && typeof parsed.totalVisits === 'number') counterData = parsed;
+} catch { /* indul üresen */ }
+
+let counterSaveTimer = null;
+function saveCounterSoon() {
+  if (counterSaveTimer) return;
+  counterSaveTimer = setTimeout(() => {
+    counterSaveTimer = null;
+    try { fs.writeFileSync(counterFile, JSON.stringify(counterData), 'utf8'); }
+    catch (e) { console.error('Számláló mentési hiba:', e.message); }
+  }, 2000);
+  counterSaveTimer.unref?.();
 }
 
-let permanentBannedIPs = [];
-const initBannedData = readBannedIPs(); 
-if(initBannedData && initBannedData.ips) permanentBannedIPs = initBannedData.ips;
-
-async function isVpnProxy(ip) {
-  try {
-    const url = `https://proxycheck.io/v2/${ip}?key=${PROXYCHECK_API_KEY}&vpn=1&asn=1&node=1`;
-    const res = await axios.get(url, { timeout: 5000 });
-    if (res.data && res.data[ip]) {
-        return res.data[ip].proxy === "yes" || res.data[ip].type === "VPN";
+function countVisit(ip) {
+  counterData.totalVisits++;
+  const today = new Date().toISOString().slice(0, 10);
+  if (!counterData.days[today]) counterData.days[today] = [];
+  // Az IP-t csak hash-elve tároljuk az egyedi látogató számoláshoz.
+  const hash = crypto.createHash('sha256').update(ip).digest('hex').slice(0, 16);
+  if (!counterData.days[today].includes(hash)) counterData.days[today].push(hash);
+  // Régi napok takarítása (30 napnál régebbiek törlése)
+  for (const day of Object.keys(counterData.days)) {
+    if (Date.now() - new Date(day).getTime() > 30 * 24 * 60 * 60 * 1000) {
+      delete counterData.days[day];
     }
-    return false;
-  } catch { return false; }
+  }
+  saveCounterSoon();
+}
+
+function counterSummary() {
+  const today = new Date().toISOString().slice(0, 10);
+  return {
+    count: counterData.totalVisits,
+    totalVisits: counterData.totalVisits,
+    uniqueToday: (counterData.days[today] || []).length
+  };
 }
 
 // ==========================================
-// ÚTVONALAK (ROUTES)
+// MIDDLEWARE-EK
 // ==========================================
-
-// Tiltott oldalak kiszolgálása
-app.get('/banned-ip.html', (req, res) => { 
-    const p = path.join(__dirname, 'public', 'banned-ip.html'); 
-    if (fs.existsSync(p)) return res.sendFile(p); 
-    res.status(404).send('banned-ip.html hiányzik'); 
-});
-
-app.get('/banned-vpn.html', (req, res) => { 
-    const p = path.join(__dirname, 'public', 'banned-vpn.html'); 
-    if (fs.existsSync(p)) return res.sendFile(p); 
-    res.status(404).send('banned-vpn.html hiányzik'); 
-});
-
-app.get('/banned-permanent.html', (req, res) => { 
-    const p = path.join(__dirname, 'public', 'banned-permanent.html'); 
-    if (fs.existsSync(p)) return res.sendFile(p); 
-    res.status(404).send('banned-permanent.html hiányzik'); 
-});
-
-// GLOBAL BAN MIDDLEWARE
+app.use(compression());
 app.use((req, res, next) => {
-  const ip = getClientIp(req);  
-  if (!MY_IPS.includes(ip) && !WHITELISTED_IPS.includes(ip)) {
-    const bannedData = readBannedIPs();  
-    
-    if (isIpBanned(ip)) {
-        return res.status(403).sendFile(path.join(__dirname, 'public', 'banned-ip.html'));
-    }
-    
-    if (permanentBannedIPs.includes(ip) || bannedData.ips.includes(ip)) {
-        return res.status(403).sendFile(path.join(__dirname, 'public', 'banned-permanent.html'));
-    }
-  }
-  next();  
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
 });
 
-// HTML NAPLÓZÓ MIDDLEWARE
-app.use(async (req, res, next) => {
-  const publicDir = path.join(__dirname, 'public');
-  const fullUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
-  const cleanPath = decodeURIComponent(req.path).replace(/^\/+/, '');
-  let servesHtml = false;
-  
-  if (req.method === 'GET' || req.method === 'HEAD') {
-    if (req.path === '/') servesHtml = true;
-    else if (cleanPath.toLowerCase().endsWith('.html')) {
-        servesHtml = fs.existsSync(path.join(publicDir, cleanPath));
-    } else if (!path.extname(cleanPath)) {
-        servesHtml = fs.existsSync(path.join(publicDir, cleanPath, 'index.html'));
-    }
-  }
-  
-  if (!servesHtml) return next();
+// Állapot végpont uptimernek (az anti-scraper előtt, hogy a monitor elérje)
+app.get('/healthz', (req, res) => {
+  res.json({
+    ok: true,
+    version: VERSION,
+    uptimeSeconds: Math.floor(process.uptime()),
+    time: new Date().toISOString()
+  });
+});
 
-  const ip = getClientIp(req);
-  if (!MY_IPS.includes(ip) && !WHITELISTED_IPS.includes(ip)) {
-    const bannedData = readBannedIPs(); 
-    if (permanentBannedIPs.includes(ip) || bannedData.ips.includes(ip)) {
-        return res.status(403).sendFile(path.join(__dirname, 'public', 'banned-permanent.html'));
-    }
-  }
-
-  const geoData = await getGeo(ip);
-  const vpnCheck = await isVpnProxy(ip);
-  
-  if (vpnCheck) {
-    if (!WHITELISTED_IPS.includes(ip)) {
-      axios.post(ALERT_WEBHOOK, { 
-          username: "VPN Figyelő", 
-          embeds: [{ 
-              title: 'VPN/proxy vagy TOR!', 
-              description: `**Oldal:** ${fullUrl}\n` + formatGeoDataVpn(geoData), 
-              color: 0xff0000 
-          }] 
-      }).catch(() => {});
-      return res.status(403).sendFile(path.join(__dirname, 'public', 'banned-vpn.html'));
-    }
-  } else {
-    if (!MY_IPS.includes(ip)) {
-      axios.post(MAIN_WEBHOOK, { 
-          username: "Látogató Naplózó", 
-          embeds: [{ 
-              title: 'Új látogató (HTML)', 
-              description: EGYEDI_UZENET + `\n\n**Oldal:** ${fullUrl}\n` + formatGeoDataTeljes(geoData), 
-              color: 0x800080 
-          }] 
-      }).catch(() => {});
-    }
+// Anti-Scraper Middleware
+app.use((req, res, next) => {
+  const ua = (req.headers['user-agent'] || '').toLowerCase();
+  const forbiddenAgents = [
+    'curl', 'wget', 'python', 'libwww-perl', 'httpclient', 'axios', 'httrack',
+    'webcopier', 'cybergap', 'sqlmap', 'nmap', 'whatweb', 'nikto', 'paros',
+    'webscrab', 'netcraft', 'mj12bot', 'ahrefs', 'semrush', 'dotbot', 'rogue',
+    'go-http-client'
+  ];
+  if (!ua || forbiddenAgents.some(bot => ua.includes(bot))) {
+    return res.status(403).json({
+      error: 'ACCESS_DENIED',
+      message: 'A te eszközöd/botod ki van tiltva erről a szerverről.',
+      your_ip: getClientIp(req)
+    });
   }
   next();
 });
 
+// Tiltott oldalak kiszolgálása
+for (const page of ['banned-ip.html', 'banned-vpn.html', 'banned-permanent.html']) {
+  app.get('/' + page, (req, res) => {
+    const p = path.join(__dirname, 'public', page);
+    if (fs.existsSync(p)) return res.sendFile(p);
+    res.status(404).send(page + ' hiányzik');
+  });
+}
+
+function sendBannedPage(res, page) {
+  const p = path.join(__dirname, 'public', page);
+  if (fs.existsSync(p)) return res.status(403).sendFile(p);
+  return res.status(403).send('403 Forbidden');
+}
+
+// Ismert tiltott IP azonnal tiltott oldalt kap (saját/fehérlistás IP kivétel).
+app.use((req, res, next) => {
+  const ip = getClientIp(req);
+  if (!MY_IPS.includes(ip) && !WHITELISTED_IPS.includes(ip)) {
+    if (permanentBannedIPs.has(ip)) return sendBannedPage(res, 'banned-permanent.html');
+    if (isIpBanned(ip)) return sendBannedPage(res, 'banned-ip.html');
+  }
+  next();
+});
+
+// HTML oldalak: azonnali kiszolgálás, a naplózás/ellenőrzés háttérben fut.
+// Ha az IP VPN-nek ismert a gyorsítótárból, azonnal tiltott oldalt kap.
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  let cleanPath;
+  try {
+    cleanPath = decodeURIComponent(req.path).replace(/^\/+/, '');
+  } catch {
+    return res.status(400).send('400 Bad Request');
+  }
+  const publicDir = path.join(__dirname, 'public');
+  let servesHtml = false;
+  if (req.path === '/') servesHtml = true;
+  else if (cleanPath.toLowerCase().endsWith('.html')) {
+    servesHtml = fs.existsSync(path.join(publicDir, cleanPath));
+  } else if (!path.extname(cleanPath)) {
+    servesHtml = fs.existsSync(path.join(publicDir, cleanPath, 'index.html'));
+  }
+  if (!servesHtml) return next();
+
+  const ip = getClientIp(req);
+  const fullUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+
+  if (!MY_IPS.includes(ip) && !WHITELISTED_IPS.includes(ip)) {
+    const cached = getCachedIpInfo(ip);
+    if (cached && cached.vpn) return sendBannedPage(res, 'banned-vpn.html');
+  }
+
+  countVisit(ip);
+  const visitor = recordVisitor({
+    time: new Date().toISOString(), ip, page: req.path,
+    country: null, city: null, vpn: null
+  });
+  // Háttérben: nem várjuk meg, az oldal azonnal megy.
+  processVisitor(ip, fullUrl, visitor).catch(e =>
+    console.error('Látogató feldolgozási hiba:', e.message));
+  next();
+});
+
+async function processVisitor(ip, fullUrl, visitor) {
+  if (MY_IPS.includes(ip) || isPrivateIp(ip)) {
+    visitor.country = 'Helyi/saját';
+    return;
+  }
+  const info = await getIpInfo(ip);
+  visitor.country = info.geo.country || null;
+  visitor.city = info.geo.city || null;
+  visitor.vpn = info.vpn;
+
+  // Naplózás minden HTML látogatásnál, ahogy eddig. A gyorsítótár csak
+  // a geo/VPN API lekérdezéseket spórolja meg, a naplóüzenetet nem nyomja el.
+  // (LOG_EVERY_VISIT=false esetén csak friss lekérdezésnél naplóz.)
+  if (info.fromCache && !LOG_EVERY_VISIT) return;
+
+  if (info.vpn) {
+    if (!WHITELISTED_IPS.includes(ip)) {
+      await postWebhook(ALERT_WEBHOOK, {
+        username: 'VPN Figyelő',
+        embeds: [{
+          title: 'VPN/proxy vagy TOR!',
+          description: `**Oldal:** ${fullUrl}\n` + formatGeoData(info.geo),
+          color: 0xff0000
+        }]
+      });
+    }
+  } else {
+    await postWebhook(MAIN_WEBHOOK, {
+      username: 'Látogató Naplózó',
+      embeds: [{
+        title: 'Új látogató (HTML)',
+        description: EGYEDI_UZENET + `\n\n**Oldal:** ${fullUrl}\n` + formatGeoData(info.geo),
+        color: 0x800080
+      }]
+    });
+  }
+}
+
 // ==========================================
 // ADMIN FELÜLET
 // ==========================================
-app.get('/admin', (req, res) => {
-  res.send(`<!doctype html>
-<html lang="hu">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Admin – IP Ban/Unban</title>
-  <style>
-    body {
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu;
-      background: #0f1115;
-      color: #e8eaf0;
-      display: flex;
-      min-height: 100vh;
-      align-items: center;
-      justify-content: center;
-    }
-    .card {
-      background: #151922;
-      padding: 20px;
-      border-radius: 12px;
-      box-shadow: 0 6px 30px rgba(0, 0, 0, .4);
-      max-width: 440px;
-      width: 100%;
-    }
-    h1 {
-      font-size: 18px;
-      margin: 0 0 12px;
-    }
-    label {
-      display: block;
-      margin: 10px 0 4px;
-      font-size: 14px;
-      color: #b6bdd1;
-    }
-    input {
-      width: 100%;
-      padding: 10px;
-      border-radius: 10px;
-      border: 1px solid #2a3142;
-      background: #0f131b;
-      color: #e8eaf0;
-      box-sizing: border-box; 
-    }
-    button {
-      margin-top: 12px;
-      width: 100%;
-      padding: 10px;
-      border: 0;
-      border-radius: 10px;
-      background: #5865F2;
-      color: white;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .row {
-      display: flex;
-      gap: 8px;
-    }
-    .row>button {
-      flex: 1;
-    }
-    .msg {
-      margin-top: 10px;
-      font-size: 14px;
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>Admin – IP Ban / Unban</h1>
-    <form id="adminForm">
-      <label>Admin jelszó</label>
-      <input name="password" type="password" placeholder="Admin jelszó" required>
-      <label>IP cím</label>
-      <input name="ip" placeholder="1.2.3.4" required>
-      <div class="row">
-        <button type="submit" data-action="ban">IP BAN 24h</button>
-        <button type="submit" data-action="unban">IP UNBAN 24h</button>
-      </div>
-      <div class="row">
-        <button type="submit" data-action="permanent-ban" style="background-color: #d83c3e;">IP VÉGLEGES BAN</button>
-        <button type="submit" data-action="permanent-unban" style="background-color: #2d7d46;">IP VÉGLEGES FELOLDÁS</button> 
-      </div>
-    </form>
-    <div class="msg" id="msg"></div>
-    <script>
-      const form = document.getElementById('adminForm');
-      const msg = document.getElementById('msg');
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const action = e.submitter?.dataset?.action || 'ban';
-        msg.textContent = 'Küldés...';
-        const fd = new FormData(form);
-        const body = new URLSearchParams();
-        for (const [k, v] of fd) body.append(k, v);
-        
-        const url = action === 'ban' ? '/admin/ban/form' :
-          action === 'unban' ? '/admin/unban/form' :
-          action === 'permanent-ban' ? '/admin/permanent-ban/form' : '/admin/permanent-unban/form';
-          
-        const r = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body
-        });
-        
-        const t = await r.text();
-        msg.textContent = t;
-        if (r.ok) form.reset();
-      });
-    </script>
-  </div>
-</body>
-</html>`);
-});
+const adminAttempts = new Map(); // ip -> { fails, lockedUntil }
+const ADMIN_MAX_FAILS = 10;
+const ADMIN_LOCK_MS = 15 * 60 * 1000;
 
-app.post('/admin/ban/form', express.urlencoded({ extended: true }), (req, res) => { 
-    if (req.body.password !== ADMIN_PASSWORD) return res.status(401).send('Hibás jelszó'); 
-    banIp(normalizeIp(req.body.ip)); 
-    res.send('✅ IP tiltva 24 órára.'); 
-});
-
-app.post('/admin/unban/form', express.urlencoded({ extended: true }), (req, res) => { 
-    if (req.body.password !== ADMIN_PASSWORD) return res.status(401).send('Hibás jelszó'); 
-    unbanIp(normalizeIp(req.body.ip)); 
-    res.send('✅ IP feloldva.'); 
-});
-
-app.post('/admin/permanent-ban/form', express.urlencoded({ extended: true }), (req, res) => { 
-    if (req.body.password !== ADMIN_PASSWORD) return res.status(401).send('Hibás jelszó'); 
-    const ip = normalizeIp(req.body.ip); 
-    const d = readBannedIPs(); 
-    if(!d.ips.includes(ip)){ d.ips.push(ip); writeBannedIPs(d); } 
-    permanentBannedIPs.push(ip); 
-    res.send('✅ IP véglegesen tiltva.'); 
-});
-
-app.post('/admin/permanent-unban/form', express.urlencoded({ extended: true }), (req, res) => { 
-    if (req.body.password !== ADMIN_PASSWORD) return res.status(401).send('Hibás jelszó'); 
-    const ip = normalizeIp(req.body.ip); 
-    const d = readBannedIPs(); 
-    const i = d.ips.indexOf(ip); 
-    if(i > -1){ d.ips.splice(i,1); writeBannedIPs(d); } 
-    permanentBannedIPs = permanentBannedIPs.filter(x => x !== ip); 
-    res.send('✅ IP véglegesen feloldva.'); 
-});
-
-
-/* ====================================================================
-   API VÉGPONTOK (REPORT & COUNTER)
-   ==================================================================== */
-
-app.post('/api/biztonsagi-naplo-v1', express.json(), async (req, res) => {
+function adminAuth(req, res) {
+  if (!ADMIN_PASSWORD) {
+    res.status(503).send('Az admin felület le van tiltva (ADMIN_PASSWORD nincs beállítva).');
+    return false;
+  }
   const ip = getClientIp(req);
-  const { reason, page } = req.body || {};
-  
-  const origin = req.get('origin'); 
-  const referer = req.get('referer');
-  
-  // Origin Check - Külső hívások blokkolása
-  if ((origin && !origin.includes('szaby.is-a.dev')) || (referer && !referer.includes('szaby.is-a.dev'))) {
-      banIp(ip); 
-      axios.post(REPORT_WEBHOOK || ALERT_WEBHOOK, { 
-          username: "API Védelmi Rendszer", 
-          embeds: [{ 
-              title: '🚨 KÜLSŐ TÁMADÁS BLOKKOLVA!', 
-              description: `**Támadó IP:** ${ip}\n**Honnan:** ${origin || referer || 'Unknown'}\n**Akció:** 24 órás ban kiosztva.`, 
-              color: 0xff0000 
-          }] 
-      }).catch(()=>{});
-      return res.status(403).json({ error: "ACCESS_DENIED", message: "Támadási kísérlet észlelve!" });
+  const state = adminAttempts.get(ip) || { fails: 0, lockedUntil: 0 };
+  if (Date.now() < state.lockedUntil) {
+    res.status(429).send('Túl sok próbálkozás. Próbáld újra később.');
+    return false;
   }
-
-  // Érvényes indokok listája
-  const validReasons = [
-      'Ctrl+U kombináció blokkolva (forráskód megtekintés)',
-      'Ctrl+Shift+I kombináció blokkolva (fejlesztői eszközök)',
-      'Ctrl+Shift+J kombináció blokkolva (fejlesztői konzol)',
-      'F12 gomb blokkolva (fejlesztői eszközök)',
-      'Ctrl+S kombináció blokkolva (oldal mentése)',
-      'Ctrl+P kombináció blokkolva (oldal nyomtatása)',
-      'Jobb kattintás blokkolva (kontextus menü)'
-  ];
-
-  const geoData = await getGeo(ip); 
-
-  // Ha az üzenet nincs a listában -> Manipuláció gyanúja
-  if (!validReasons.includes(reason)) {
-      if (!MY_IPS.includes(ip) && !WHITELISTED_IPS.includes(ip)) {
-           // Végleges tiltás aktiválása
-           if (!permanentBannedIPs.includes(ip)) permanentBannedIPs.push(ip);
-           
-           const bd = readBannedIPs(); 
-           if (!bd.ips.includes(ip)) { 
-               bd.ips.push(ip); 
-               writeBannedIPs(bd); 
-           }
-           
-           axios.post(REPORT_WEBHOOK, { 
-               username: "Spam / Manipuláció Észlelő", 
-               embeds: [{ 
-                   title: '⚠️ MANIPULÁLT ÜZENET - AZONNALI ÖRÖK BAN! ⛔', 
-                   description: `**Valaki hamis adatot küldött az API-nak!**\n\n**IP-cím:** ${ip}\n**Küldött üzenet:** "${reason}"\n**BÜNTETÉS:** Végleges kitiltás aktiválva.\n` + formatGeoDataReport(geoData, page), 
-                   color: 0xff0000 
-               }] 
-           }).catch(() => {});
-      }
-      return res.status(403).json({ error: "PERMANENTLY_BANNED", message: "Manipulált kérés észlelve. Véglegesen ki lettél tiltva." });
+  const given = String(req.body?.password || req.headers['x-admin-password'] || '');
+  // Időzítésbiztos összehasonlítás hash-eken, hogy a hossz se szivárogjon.
+  const givenHash = crypto.createHash('sha256').update(given).digest();
+  const realHash = crypto.createHash('sha256').update(ADMIN_PASSWORD).digest();
+  if (!given || !crypto.timingSafeEqual(givenHash, realHash)) {
+    state.fails++;
+    if (state.fails >= ADMIN_MAX_FAILS) {
+      state.lockedUntil = Date.now() + ADMIN_LOCK_MS;
+      state.fails = 0;
+    }
+    adminAttempts.set(ip, state);
+    res.status(401).send('Hibás jelszó');
+    return false;
   }
+  adminAttempts.delete(ip);
+  return true;
+}
 
-  if (MY_IPS.includes(ip)) return res.json({ ok: true });
-  
-  const count = recordBadAttempt(ip);
-  
-  // Riasztás küldése
-  axios.post(ALERT_WEBHOOK, { 
-      username: "Kombináció figyelő", 
-      embeds: [{ 
-          title: count >= MAX_BAD_ATTEMPTS ? 'IP TILTVA (Sok próbálkozás)' : `Rossz kombináció (${count}/${MAX_BAD_ATTEMPTS})`, 
-          description: `**IP:** ${ip}\n**Ok:** ${reason || 'Ismeretlen'}\n` + formatGeoDataReport(geoData, page), 
-          color: count >= MAX_BAD_ATTEMPTS ? 0xff0000 : 0xffa500 
-      }] 
-  }).catch(() => {});
-  
-  // Ha túl sokszor próbálkozott, tiltjuk
-  if (count >= MAX_BAD_ATTEMPTS && !WHITELISTED_IPS.includes(ip)) {
-      banIp(ip);
+app.get('/admin', (req, res) => {
+  if (!ADMIN_PASSWORD) {
+    return res.status(503).send('Az admin felület le van tiltva (ADMIN_PASSWORD nincs beállítva).');
   }
-  
+  res.sendFile(path.join(__dirname, 'public', 'admin.html'));
+});
+
+app.post('/admin/ban/form', express.urlencoded({ extended: true }), (req, res) => {
+  if (!adminAuth(req, res)) return;
+  banIp(normalizeIp(req.body.ip));
+  res.send('✅ IP tiltva 24 órára.');
+});
+app.post('/admin/unban/form', express.urlencoded({ extended: true }), (req, res) => {
+  if (!adminAuth(req, res)) return;
+  unbanIp(normalizeIp(req.body.ip));
+  res.send('✅ IP feloldva.');
+});
+app.post('/admin/permanent-ban/form', express.urlencoded({ extended: true }), (req, res) => {
+  if (!adminAuth(req, res)) return;
+  permanentBannedIPs.add(normalizeIp(req.body.ip));
+  savePermanentBans();
+  res.send('✅ IP véglegesen tiltva.');
+});
+app.post('/admin/permanent-unban/form', express.urlencoded({ extended: true }), (req, res) => {
+  if (!adminAuth(req, res)) return;
+  permanentBannedIPs.delete(normalizeIp(req.body.ip));
+  savePermanentBans();
+  res.send('✅ IP véglegesen feloldva.');
+});
+
+// Admin API: tiltott IP-k + utolsó látogatók
+app.post('/admin/api/status', express.json(), (req, res) => {
+  if (!adminAuth(req, res)) return;
+  res.json({
+    banned24h: [...bannedIPs.entries()]
+      .filter(([, until]) => Date.now() < until)
+      .map(([ip, until]) => ({ ip, until: new Date(until).toISOString() })),
+    bannedPermanent: [...permanentBannedIPs],
+    visitors: recentVisitors.slice(0, 50),
+    counter: counterSummary(),
+    uptimeSeconds: Math.floor(process.uptime()),
+    version: VERSION
+  });
+});
+
+app.post('/admin/api/unban', express.json(), (req, res) => {
+  if (!adminAuth(req, res)) return;
+  const ip = normalizeIp(req.body.ip);
+  if (req.body.type === 'permanent') {
+    permanentBannedIPs.delete(ip);
+    savePermanentBans();
+  } else {
+    unbanIp(ip);
+  }
   res.json({ ok: true });
 });
 
-
-// Statikus fájlok kiszolgálása
-app.use(express.static(path.join(__dirname, 'public')));
-
-// Számláló API
-app.get('/api/counter', async (req, res) => { 
-    try { 
-        if (!COUNTER_API_URL) return res.status(500).json({error: 'Config error'});
-        const r = await axios.get(COUNTER_API_URL);
-        res.json(r.data); 
-    } catch { 
-        res.status(500).json({error:'Hiba'}); 
-    } 
-});
-
-// Főoldal kiszolgálása
-app.get('/', (req, res) => {
-    const indexPath = path.join(__dirname,'public','szaby','index.html');
-    if (fs.existsSync(indexPath)) {
-        return res.sendFile(indexPath);
-    } else {
-        return res.sendStatus(404);
+// ==========================================
+// JELENTŐ API (F12 / Ctrl kombinációk)
+// ==========================================
+function isAllowedOrigin(req) {
+  const allowedHosts = new Set([
+    ...ALLOWED_ORIGINS,
+    'localhost',
+    '127.0.0.1',
+    (req.get('host') || '').split(':')[0].toLowerCase()
+  ]);
+  for (const header of [req.get('origin'), req.get('referer')]) {
+    if (!header) continue;
+    let hostname;
+    try {
+      hostname = new URL(header).hostname.toLowerCase();
+    } catch {
+      return false;
     }
+    // Pontos hostname egyezés, nem részszöveg-keresés.
+    if (!allowedHosts.has(hostname)) return false;
+  }
+  return true;
+}
+
+app.post('/api/biztonsagi-naplo-v1', express.json(), asyncHandler(async (req, res) => {
+  const ip = getClientIp(req);
+  const { reason, page } = req.body || {};
+
+  if (!isAllowedOrigin(req)) {
+    if (!MY_IPS.includes(ip) && !WHITELISTED_IPS.includes(ip)) banIp(ip);
+    await postWebhook(REPORT_WEBHOOK || ALERT_WEBHOOK, {
+      username: 'API Védelmi Rendszer',
+      embeds: [{
+        title: '🚨 KÜLSŐ TÁMADÁS BLOKKOLVA!',
+        description: `**Támadó IP:** ${ip}\n**Honnan:** ${req.get('origin') || req.get('referer') || 'Unknown'}\n**Akció:** 24 órás ban kiosztva.`,
+        color: 0xff0000
+      }]
+    });
+    return res.status(403).json({ error: 'ACCESS_DENIED', message: 'Támadási kísérlet észlelve!' });
+  }
+
+  const validReasons = [
+    'Ctrl+U kombináció blokkolva (forráskód megtekintés)',
+    'Ctrl+Shift+I kombináció blokkolva (fejlesztői eszközök)',
+    'Ctrl+Shift+J kombináció blokkolva (fejlesztői konzol)',
+    'F12 gomb blokkolva (fejlesztői eszközök)',
+    'Ctrl+S kombináció blokkolva (oldal mentése)',
+    'Ctrl+P kombináció blokkolva (oldal nyomtatása)',
+    'Jobb kattintás blokkolva (kontextus menü)'
+  ];
+
+  const info = isPrivateIp(ip) ? { geo: { ip }, vpn: false } : await getIpInfo(ip);
+
+  if (!validReasons.includes(reason)) {
+    if (!MY_IPS.includes(ip) && !WHITELISTED_IPS.includes(ip)) {
+      permanentBannedIPs.add(ip);
+      savePermanentBans();
+      await postWebhook(REPORT_WEBHOOK, {
+        username: 'Spam / Manipuláció Észlelő',
+        embeds: [{
+          title: '⚠️ MANIPULÁLT ÜZENET - AZONNALI ÖRÖK BAN! ⛔',
+          description: `**Valaki hamis adatot küldött az API-nak!**\n\n**IP-cím:** ${ip}\n**Küldött üzenet:** "${reason}"\n**BÜNTETÉS:** Végleges kitiltás aktiválva.\n` + formatGeoData(info.geo, page),
+          color: 0xff0000
+        }]
+      });
+    }
+    return res.status(403).json({ error: 'PERMANENTLY_BANNED', message: 'Manipulált kérés észlelve. Véglegesen ki lettél tiltva.' });
+  }
+
+  if (MY_IPS.includes(ip)) return res.json({ ok: true });
+
+  const count = recordBadAttempt(ip);
+  await postWebhook(ALERT_WEBHOOK, {
+    username: 'Kombináció figyelő',
+    embeds: [{
+      title: count >= MAX_BAD_ATTEMPTS ? 'IP TILTVA (Sok próbálkozás)' : `Rossz kombináció (${count}/${MAX_BAD_ATTEMPTS})`,
+      description: `**IP:** ${ip}\n**Ok:** ${reason || 'Ismeretlen'}\n` + formatGeoData(info.geo, page),
+      color: count >= MAX_BAD_ATTEMPTS ? 0xff0000 : 0xffa500
+    }]
+  });
+
+  if (count >= MAX_BAD_ATTEMPTS && !WHITELISTED_IPS.includes(ip)) banIp(ip);
+  res.json({ ok: true });
+}));
+
+// ==========================================
+// STATIKUS FÁJLOK + SZÁMLÁLÓ + FŐOLDAL
+// ==========================================
+app.use(express.static(path.join(__dirname, 'public'), {
+  etag: true,
+  maxAge: '1d',
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
+}));
+
+app.get('/api/counter', asyncHandler(async (req, res) => {
+  if (COUNTER_API_URL) {
+    try {
+      const r = await axios.get(COUNTER_API_URL, { timeout: 5000 });
+      return res.json(r.data);
+    } catch {
+      return res.status(500).json({ error: 'Hiba' });
+    }
+  }
+  // Saját számláló, ha nincs külső beállítva.
+  res.json(counterSummary());
+}));
+
+app.get('/', (req, res) => {
+  const indexPath = path.join(__dirname, 'public', 'szaby', 'index.html');
+  if (fs.existsSync(indexPath)) return res.sendFile(indexPath);
+  res.sendStatus(404);
 });
 
-// 404 Kezelés
 app.use((req, res) => res.status(404).send('404 Not Found'));
 
-// SZERVER INDÍTÁSA
-app.listen(PORT, () => console.log(`Szerver elindult: http://localhost:${PORT}`));
+// Globális hibakezelő: egy hiba se állítsa le a szervert.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  console.error('Szerver hiba:', err.message);
+  if (res.headersSent) return;
+  if (err instanceof URIError || err.status === 400) {
+    return res.status(400).send('400 Bad Request');
+  }
+  res.status(500).send('500 Internal Server Error');
+});
+
+process.on('unhandledRejection', err => {
+  console.error('Kezeletlen promise hiba (a szerver fut tovább):', err?.message || err);
+});
+
+// ==========================================
+// INDÍTÁS
+// ==========================================
+if (require.main === module) {
+  checkEnv();
+  proxyPool = loadProxiesFromFile();
+  app.listen(PORT, () => console.log(`Szerver elindult: http://localhost:${PORT}`));
+  // Proxy lista első frissítése indulás után, utána ütemezetten.
+  setTimeout(() => {
+    refreshProxyPool().catch(e => console.error('Proxy frissítési hiba:', e.message));
+    scheduleProxyRefresh();
+  }, 5000).unref?.();
+}
+
+module.exports = {
+  app, parseProxyList, normalizeIp, isPrivateIp,
+  // Teszteléshez (mockolt HTTP-vel, hálózat nélkül):
+  fetchGeo, isGeoLimitResponse, isProxyExhausted,
+  _setProxyStateForTest(pool, master) {
+    proxyPool = [...pool];
+    CURRENT_MASTER_PROXY = master || null;
+    exhaustedProxies.clear();
+    failedProxies.clear();
+  },
+  _getMasterProxyForTest() { return CURRENT_MASTER_PROXY; }
+};
