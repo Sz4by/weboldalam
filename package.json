@@ -1,11 +1,12 @@
 {
   "name": "webhook-ip-logger",
   "version": "2.0.0",
-  "description": "Express szerver Discord webhook IP \u00e9s orsz\u00e1g loggol\u00e1ssal",
+  "description": "Express szerver Discord webhook IP és ország loggolással",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "postinstall": "node scripts/fetch-media.js"
   },
   "dependencies": {
     "axios": "^1.7.2",
