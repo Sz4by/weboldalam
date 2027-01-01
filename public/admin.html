@@ -3,73 +3,409 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Admin – IP Ban/Unban</title>
+  <title>SZABY | Admin panel</title>
   <style>
-    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu; background: #0f1115; color: #e8eaf0; margin: 0; padding: 20px; display: flex; justify-content: center; }
-    .wrap { max-width: 760px; width: 100%; }
-    .card { background: #151922; padding: 20px; border-radius: 12px; box-shadow: 0 6px 30px rgba(0,0,0,.4); margin-bottom: 16px; }
-    h1 { font-size: 18px; margin: 0 0 12px; }
-    h2 { font-size: 15px; margin: 0 0 10px; color: #b6bdd1; }
-    label { display: block; margin: 10px 0 4px; font-size: 14px; color: #b6bdd1; }
-    input { width: 100%; padding: 10px; border-radius: 10px; border: 1px solid #2a3142; background: #0f131b; color: #e8eaf0; box-sizing: border-box; }
-    button { margin-top: 12px; width: 100%; padding: 10px; border: 0; border-radius: 10px; background: #5865F2; color: white; font-weight: 600; cursor: pointer; }
-    .row { display: flex; gap: 8px; }
-    .row > button { flex: 1; }
-    .msg { margin-top: 10px; font-size: 14px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2a3142; word-break: break-all; }
-    th { color: #b6bdd1; }
-    .small-btn { width: auto; margin: 0; padding: 4px 10px; font-size: 12px; background: #2d7d46; }
-    .muted { color: #8a93a8; font-size: 13px; }
-  </style>
+    :root { color-scheme: dark; --bg:#030304; --panel:#0a0a0c; --line:rgba(255,255,255,.13); --muted:#b7bbc4; --red:#ff304f; --cyan:#67e8f9; --green:#34d399; }
+    * { box-sizing: border-box; }
+    body { margin:0; padding:22px 16px 40px; background:radial-gradient(circle at 85% -10%,rgba(255,48,79,.13),transparent 34%),radial-gradient(circle at 0 20%,rgba(103,232,249,.08),transparent 30%),var(--bg); color:#f7f7f8; font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+    .wrap { width:min(980px,100%); margin:0 auto; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; gap:14px; margin-bottom:14px; padding:10px 12px; border:1px solid var(--line); border-radius:20px; background:rgba(255,255,255,.035); backdrop-filter:blur(16px); }
+    .brand { display:flex; align-items:center; gap:11px; font-weight:950; letter-spacing:.14em; }
+    .brand-mark { display:grid; width:40px; height:40px; place-items:center; border:1px solid var(--line); border-radius:13px; background:#fff; color:#000; }
+    .brand small { display:block; margin-top:2px; color:var(--muted); font-size:.62rem; letter-spacing:.18em; }
+    .live { padding:8px 11px; border:1px solid rgba(52,211,153,.32); border-radius:999px; background:rgba(52,211,153,.09); color:#bbf7d0; font-size:.68rem; font-weight:900; letter-spacing:.12em; }
+    .hero { padding:28px; }
+    .eyebrow { margin:0 0 10px; color:var(--muted); font-size:.68rem; font-weight:900; letter-spacing:.24em; }
+    h1 { margin:0; font-size:clamp(2.2rem,7vw,4.4rem); line-height:.95; letter-spacing:-.04em; }
+    h1 .outline { color:transparent; -webkit-text-stroke:1.5px #fff; }
+    .hero p.lead { max-width:620px; margin:16px 0 0; color:var(--muted); line-height:1.65; }
+    .card { margin-bottom:14px; padding:22px; border:1px solid var(--line); border-radius:26px; background:linear-gradient(145deg,rgba(255,255,255,.055),rgba(255,255,255,.018)); box-shadow:0 24px 70px rgba(0,0,0,.42); }
+    h2 { margin:0 0 16px; font-size:1.08rem; letter-spacing:-.01em; }
+    label { display:block; margin:14px 0 7px; color:var(--muted); font-size:.78rem; font-weight:850; letter-spacing:.08em; text-transform:uppercase; }
+    input { width:100%; padding:14px 15px; border:1px solid var(--line); border-radius:16px; background:#050506; color:#fff; font:inherit; outline:none; }
+    input:focus { border-color:rgba(255,255,255,.55); box-shadow:0 0 0 4px rgba(255,255,255,.07); }
+    button { width:100%; margin-top:12px; padding:14px 12px; border:1px solid var(--line); border-radius:16px; background:rgba(255,255,255,.06); color:#fff; font:inherit; font-weight:900; cursor:pointer; transition:transform .18s ease,background .18s ease,border-color .18s ease; }
+    button:hover { transform:translateY(-1px); border-color:rgba(255,255,255,.38); background:rgba(255,255,255,.1); }
+    .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    .btn-primary { background:#fff; color:#000; }
+    .btn-danger { border-color:rgba(255,48,79,.45); background:rgba(255,48,79,.13); color:#fecdd3; }
+    .btn-success { border-color:rgba(52,211,153,.38); background:rgba(52,211,153,.1); color:#bbf7d0; }
+    #loadBtn { background:#fff; color:#000; }
+    .msg { min-height:22px; margin-top:13px; color:#e5e7eb; font-size:.92rem; font-weight:750; }
+    .summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:14px; }
+    .summary div { padding:16px; border:1px solid var(--line); border-radius:20px; background:rgba(255,255,255,.035); }
+    .summary strong { display:block; font-size:1.7rem; line-height:1; }
+    .summary span { display:block; margin-top:7px; color:var(--muted); font-size:.72rem; font-weight:850; letter-spacing:.08em; text-transform:uppercase; }
+    .table-wrap { overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; font-size:.86rem; }
+    th,td { padding:11px 9px; border-bottom:1px solid rgba(255,255,255,.08); text-align:left; vertical-align:top; word-break:break-word; }
+    th { color:var(--muted); font-size:.68rem; letter-spacing:.12em; text-transform:uppercase; }
+    .small-btn { width:auto; margin:0; padding:8px 11px; border-radius:999px; background:#fff; color:#000; font-size:.76rem; white-space:nowrap; }
+    .muted { color:var(--muted); line-height:1.6; }
+    @media (max-width:640px) { body{padding:12px 10px 30px} .card,.hero{padding:19px;border-radius:23px} .summary{grid-template-columns:repeat(2,minmax(0,1fr))} .row{grid-template-columns:1fr 1fr} button{padding:13px 8px;font-size:.86rem} .brand small{display:none} }
+  
+    /* Dashboard v2 */
+    .wrap { width:min(1180px,100%); }
+    .dashboard { display:grid; grid-template-columns:minmax(320px,390px) minmax(0,1fr); gap:14px; align-items:start; }
+    .control-column { position:sticky; top:16px; }
+    .control-column .card { margin-bottom:0; }
+    .hero { padding:26px 24px; overflow:hidden; position:relative; }
+    .hero::after { content:"SZABY"; position:absolute; right:-8px; bottom:-24px; color:transparent; -webkit-text-stroke:1px rgba(255,255,255,.13); font-size:5.4rem; font-weight:950; letter-spacing:-.05em; pointer-events:none; }
+    h1 { font-size:clamp(2.7rem,6vw,4.2rem); }
+    .summary div { position:relative; overflow:hidden; background:linear-gradient(145deg,rgba(255,255,255,.07),rgba(255,255,255,.018)); }
+    .summary div::before { content:""; position:absolute; inset:0 auto 0 0; width:3px; background:#fff; }
+    .summary div:nth-child(2)::before { background:var(--cyan); }
+    .summary div:nth-child(3)::before { background:#f59e0b; }
+    .summary div:nth-child(4)::before { background:var(--red); }
+    .quick-nav { position:sticky; top:16px; z-index:5; display:flex; gap:8px; margin-bottom:10px; padding:8px; overflow-x:auto; border:1px solid var(--line); border-radius:999px; background:rgba(5,5,6,.86); backdrop-filter:blur(16px); scrollbar-width:none; }
+    .quick-nav::-webkit-scrollbar { display:none; }
+    .quick-nav a { flex:0 0 auto; padding:9px 13px; border-radius:999px; color:var(--muted); font-size:.8rem; font-weight:900; text-decoration:none; }
+    .quick-nav a:hover { background:#fff; color:#000; }
+    .search-label { margin-top:4px; }
+    .admin-search { margin-bottom:14px; border-radius:999px; background:rgba(255,255,255,.045); }
+    .list-column .card { scroll-margin-top:82px; }
+    .list-column h2 { display:flex; align-items:center; gap:10px; font-size:1.18rem; }
+    .list-column h2::before { content:""; width:9px; height:9px; border-radius:50%; background:#fff; box-shadow:0 0 0 5px rgba(255,255,255,.07); }
+    tbody tr:hover, table tr:hover { background:rgba(255,255,255,.035); }
+    @media (max-width:860px) {
+      .dashboard { grid-template-columns:1fr; }
+      .control-column { position:static; }
+      .quick-nav { top:8px; }
+    }
+  
+    /* Login + dashboard v3 */
+    .login-view { min-height:calc(100svh - 44px); display:grid; place-items:center; }
+    .login-view[hidden], .app-view[hidden] { display:none !important; }
+    .login-card { position:relative; width:min(560px,100%); overflow:hidden; padding:34px; border:1px solid var(--line); border-radius:32px; background:linear-gradient(145deg,rgba(255,255,255,.065),rgba(255,255,255,.018)); box-shadow:0 34px 100px rgba(0,0,0,.58); }
+    .login-card::after { content:"SZABY"; position:absolute; right:-14px; bottom:-34px; color:transparent; -webkit-text-stroke:1px rgba(255,255,255,.12); font-size:6.4rem; font-weight:950; letter-spacing:-.06em; pointer-events:none; }
+    .login-card > * { position:relative; z-index:1; }
+    .login-brand { display:flex; align-items:center; gap:11px; margin-bottom:44px; font-weight:950; letter-spacing:.14em; }
+    .login-brand small { display:block; margin-top:2px; color:var(--muted); font-size:.62rem; letter-spacing:.18em; }
+    .login-card h1 { font-size:clamp(3.4rem,13vw,5.8rem); }
+    .login-button { min-height:56px; border-radius:999px; background:#fff!important; color:#000!important; font-size:1rem; }
+    .login-meta { display:flex; justify-content:space-between; gap:12px; margin-top:24px; color:var(--muted); font-size:.72rem; font-weight:900; letter-spacing:.1em; text-transform:uppercase; }
+    .topbar { position:sticky; top:12px; z-index:20; }
+    .logout-btn { width:auto; margin:0; padding:9px 13px; border-radius:999px; font-size:.8rem; }
+    .dashboard { grid-template-columns:minmax(300px,360px) minmax(0,1fr); }
+    .hero h1 { font-size:clamp(2.5rem,5vw,3.7rem); }
+    .summary { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    @media (max-width:640px) {
+      .login-view { min-height:calc(100svh - 24px); }
+      .login-card { padding:25px 21px; border-radius:27px; }
+      .login-brand { margin-bottom:34px; }
+      .live { display:none; }
+    }
+  
+    select { width:100%; padding:14px 15px; border:1px solid var(--line); border-radius:16px; background:#050506; color:#fff; font:inherit; }
+    .insight-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+    .insight-grid div { padding:15px; border:1px solid var(--line); border-radius:18px; background:rgba(0,0,0,.3); }
+    .insight-grid strong { display:block; overflow:hidden; font-size:1.35rem; text-overflow:ellipsis; white-space:nowrap; }
+    .insight-grid span { display:block; margin-top:6px; color:var(--muted); font-size:.7rem; font-weight:850; letter-spacing:.07em; text-transform:uppercase; }
+    .visitor-chart { display:flex; align-items:flex-end; gap:7px; height:118px; margin:20px 0 8px; padding:14px; border:1px solid var(--line); border-radius:20px; background:rgba(0,0,0,.3); }
+    .chart-bar { display:flex; flex:1; min-width:0; height:100%; flex-direction:column; align-items:center; justify-content:flex-end; gap:7px; }
+    .chart-bar i { display:block; width:100%; min-height:4px; border-radius:999px 999px 4px 4px; background:linear-gradient(180deg,#fff,#6b7280); }
+    .chart-bar span { color:var(--muted); font-size:.62rem; font-weight:800; }
+    .admin-tools { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px; }
+    .admin-tools button { margin:0; }
+    .auto-refresh { display:flex; grid-column:1/-1; align-items:center; gap:9px; margin:2px 0 0; text-transform:none; letter-spacing:0; font-size:.88rem; }
+    .auto-refresh input { width:20px; height:20px; accent-color:#fff; }
+    .activity-title { margin-top:24px; }
+    .activity-feed { display:flex; flex-direction:column; gap:8px; }
+    .activity-item { display:flex; justify-content:space-between; gap:14px; padding:12px 13px; border:1px solid rgba(255,255,255,.09); border-radius:15px; background:rgba(0,0,0,.26); color:#e5e7eb; }
+    .activity-item time { flex:0 0 auto; color:var(--muted); font-size:.78rem; }
+    @media (max-width:640px) { .insight-grid{grid-template-columns:repeat(2,minmax(0,1fr))} .admin-tools{grid-template-columns:1fr} }
+  
+    /* ADMIN V4: kezdőoldal-szintű átalakítás */
+    .login-view { background:radial-gradient(circle at 85% 10%,rgba(255,48,79,.16),transparent 34%),#030304; }
+    .login-card { border-radius:34px; }
+    .login-card h1 { font-size:clamp(4rem,13vw,7.5rem); }
+    .admin-v4 { max-width:1500px; display:grid; grid-template-columns:230px minmax(0,1fr); gap:18px; align-items:start; }
+    .admin-sidebar {
+      position:sticky; top:18px; display:flex; flex-direction:column; gap:22px;
+      min-height:calc(100svh - 36px); padding:20px;
+      border:1px solid rgba(255,255,255,.13); border-radius:28px;
+      background:linear-gradient(180deg,rgba(255,255,255,.065),rgba(255,255,255,.018));
+    }
+    .sidebar-brand { display:flex; align-items:center; gap:11px; font-weight:950; letter-spacing:.12em; }
+    .sidebar-brand small { display:block; color:var(--muted); font-size:.62rem; letter-spacing:.22em; }
+    .admin-sidebar nav { display:flex; flex-direction:column; gap:7px; }
+    .admin-sidebar nav a {
+      padding:13px 14px; border:1px solid transparent; border-radius:15px;
+      color:#d7dae0; font-weight:900; text-decoration:none;
+    }
+    .admin-sidebar nav a:hover { border-color:rgba(255,255,255,.16); background:#fff; color:#000; }
+    .sidebar-status { margin-top:auto; color:#a7f3d0; font-size:.78rem; font-weight:900; }
+    .sidebar-status span { display:inline-block; width:8px; height:8px; margin-right:8px; border-radius:50%; background:#34d399; box-shadow:0 0 16px #34d399; }
+    .admin-v4 .topbar, .admin-v4 .admin-hero-v4, .admin-v4 .admin-marquee,
+    .admin-v4 .summary, .admin-v4 .dashboard { grid-column:2; }
+    .admin-hero-v4 {
+      position:relative; display:flex; justify-content:space-between; gap:24px; overflow:hidden;
+      padding:34px; border:1px solid rgba(255,255,255,.14); border-radius:32px;
+      background:radial-gradient(circle at 90% 0,rgba(255,48,79,.17),transparent 36%),linear-gradient(145deg,rgba(255,255,255,.06),rgba(255,255,255,.015));
+    }
+    .admin-hero-v4 h2 { margin:0; font-size:clamp(4.2rem,10vw,8.5rem); line-height:.86; letter-spacing:-.06em; }
+    .admin-hero-v4 p:last-child { max-width:520px; color:var(--muted); font-size:1.05rem; line-height:1.65; }
+    .admin-hero-badge {
+      align-self:flex-start; display:grid; width:118px; height:118px; place-items:center;
+      border:1px solid rgba(255,255,255,.2); border-radius:50%;
+      font-size:2.2rem; font-weight:950; text-align:center;
+    }
+    .admin-hero-badge small { display:block; margin-top:-34px; color:var(--muted); font-size:.58rem; letter-spacing:.24em; }
+    .admin-marquee {
+      overflow:hidden; padding:13px 18px; border:1px solid rgba(255,255,255,.12); border-radius:18px;
+      color:#d7dae0; font-size:.74rem; font-weight:950; letter-spacing:.18em; white-space:nowrap;
+    }
+    .admin-v4 .summary div { min-height:118px; border-radius:24px; }
+    .admin-v4 .card { border-radius:26px; }
+    .admin-v4 .hero h1 { display:none; }
+    @media (max-width:900px) {
+      .admin-v4 { grid-template-columns:1fr; }
+      .admin-sidebar { position:sticky; top:8px; z-index:50; min-height:0; padding:10px; border-radius:22px; background:rgba(5,5,6,.9); backdrop-filter:blur(18px); }
+      .sidebar-brand, .sidebar-status { display:none; }
+      .admin-sidebar nav { flex-direction:row; overflow-x:auto; scrollbar-width:none; }
+      .admin-sidebar nav::-webkit-scrollbar { display:none; }
+      .admin-sidebar nav a { flex:0 0 auto; padding:10px 13px; }
+      .admin-v4 .topbar, .admin-v4 .admin-hero-v4, .admin-v4 .admin-marquee,
+      .admin-v4 .summary, .admin-v4 .dashboard { grid-column:1; }
+      .admin-hero-v4 { padding:24px 20px; border-radius:27px; }
+      .admin-hero-badge { width:82px; height:82px; font-size:1.55rem; }
+      .admin-hero-badge small { margin-top:-24px; }
+    }
+    @media (max-width:560px) {
+      .admin-hero-v4 { flex-direction:column; }
+      .admin-hero-badge { align-self:flex-end; margin-top:-72px; }
+      .admin-v4 .summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    }
+  [data-panel][hidden]{display:none!important}.admin-sidebar nav a.active,.quick-nav a.active{background:#fff;color:#000}
+
+  .dashboard:has(.control-column[hidden]){grid-template-columns:minmax(0,1fr)}
+  .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  @media (max-width:900px){
+    .dashboard{grid-template-columns:minmax(0,1fr)!important}
+    .control-column{position:static;width:100%}
+    .list-column{min-width:0;width:100%}
+    .quick-nav{display:none}
+    .admin-hero-v4 h2{font-size:clamp(3.2rem,17vw,5rem)}
+    .card{padding:20px}
+    table{min-width:560px}
+  }
+  @media (min-width:901px){
+    .admin-v4{max-width:1500px}
+    .dashboard{gap:18px}
+  }
+html.has-admin-login #loginView{display:none!important}
+@media (min-width:901px){.admin-sidebar{grid-row:1/span 20;position:sticky;top:18px}}
+</style>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="shortcut icon" href="/favicon.svg">
+
+    <!-- ===== SZABY ÚJÉVI TÉMA (2027) — egy blokkban eltávolítható =====
+         Csak kinézet az oldal minden részén: fekete alap + arany,
+         hóesés/tűzijáték. Működést, védelmet nem érint.
+         2027. január 4. után magától kikapcsol. -->
+    <style>
+        #szaby-newyear-canvas { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
+        #szaby-newyear-banner {
+            position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+            z-index: 90; display: flex; align-items: center; justify-content: center;
+            gap: 12px; width: fit-content; max-width: calc(100vw - 24px);
+            padding: 8px 18px; border: 1px solid rgba(212,175,55,.55);
+            border-radius: 999px; pointer-events: none; white-space: nowrap;
+            background: linear-gradient(145deg, rgba(212,175,55,.18), rgba(0,0,0,.72));
+            color: #f3d27a; font-family: Inter, system-ui, sans-serif;
+            font-weight: 900; letter-spacing: .24em; font-size: .68rem;
+            text-transform: uppercase; box-shadow: 0 14px 40px rgba(0,0,0,.5);
+        }
+        #szaby-newyear-banner .ny-year { color: #fff; }
+        body.szaby-newyear ::selection { background: #d4af37; color: #171106; }
+        body.szaby-newyear h1, body.szaby-newyear h2 { text-shadow: 0 0 34px rgba(212,175,55,.22); }
+        body.szaby-newyear a:hover { color: #f3d27a; }
+        @media (max-width: 560px) { #szaby-newyear-banner { letter-spacing: .16em; font-size: .6rem; padding: 7px 13px; gap: 8px; } }
+    </style>
+    <!-- ===== /SZABY ÚJÉVI TÉMA ===== -->
 </head>
 <body>
-  <div class="wrap">
-    <div class="card">
-      <h1>Admin – IP Ban / Unban</h1>
+    <div id="szaby-newyear-banner" aria-label="Újévi köszöntő"><span aria-hidden="true">✦</span><span>Boldog Új Évet</span><span class="ny-year">2027</span><span aria-hidden="true">✦</span></div>
+
+  <script>try{if(localStorage.getItem('szaby_admin_password'))document.documentElement.classList.add('has-admin-login');}catch(e){}</script>
+  <section id="loginView" class="login-view admin-login-v3">
+    <div class="login-card">
+      <div class="login-brand"><span class="brand-mark">S</span><span>SZABY<small>ADMIN PANEL</small></span></div>
+      <p class="eyebrow">ZÁRT RENDSZER // BELÉPÉS</p>
+      <h1>ADMIN<br><span class="outline">BELÉPÉS</span></h1>
+      <p class="lead">Add meg az admin jelszót. A vezérlőpult csak sikeres bejelentkezés után nyílik meg.</p>
+      <form id="loginForm">
+        <label for="loginPassword">Admin jelszó</label>
+        <input id="loginPassword" type="password" autocomplete="current-password" placeholder="••••••••••••" required>
+        <button class="login-button" type="submit">Belépés a panelbe</button>
+        <div id="loginMsg" class="msg" role="status"></div>
+      </form>
+      <div class="login-meta"><span>● Védelem aktív</span><span>Csak admin</span></div>
+    </div>
+  </section>
+  <div class="wrap app-view admin-v4" id="appView" hidden>
+    <aside class="admin-sidebar" aria-label="Admin navigáció">
+      <div class="sidebar-brand"><span class="brand-mark">S</span><span>SZABY<small>CONTROL</small></span></div>
+      <nav>
+        <a href="#insightsCard" data-panel-link="overview">Áttekintés</a>
+        <a href="#statusCard" data-panel-link="status">Állapot</a>
+        <a href="#tempCard" data-panel-link="bans">Tiltások</a>
+        <a href="#deviceCard" data-panel-link="devices">Eszközök</a>
+        <a href="#devtoolsCard" data-panel-link="devtools">DevTools</a>
+        <a href="#visitorsCard" data-panel-link="visitors">Látogatók</a>
+      </nav>
+      <div class="sidebar-status"><span></span>Rendszer aktív</div>
+    </aside>
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">S</span><span>SZABY<small>ADMIN PANEL</small></span></div>
+      <span class="live">● RENDSZER AKTÍV</span><button id="logoutBtn" class="logout-btn" type="button">Kilépés</button>
+    </header>
+    <section class="admin-hero-v4" data-panel="overview">
+      <div>
+        <p class="eyebrow">SAJÁT FREKVENCIA // CONTROL</p>
+        <h2>ADMIN<br><span class="outline">PANEL</span></h2>
+        <p>Biztonság, tiltások, eszközök és látogatók egy fekete vezérlőpulton.</p>
+      </div>
+      <div class="admin-hero-badge">99<small>SYSTEM</small></div>
+    </section>
+    <div class="admin-marquee" data-panel="overview" aria-hidden="true">SZABY CONTROL ✦ VÉDELEM AKTÍV ✦ TISZTA TELJESÍTMÉNY ✦ VALÓDI KARAKTER</div>
+    <section class="summary" data-panel="overview" aria-label="Összesítés">
+      <div><strong id="countTemp">–</strong><span>Ideiglenes tiltás</span></div>
+      <div><strong id="countDevices">–</strong><span>Tiltott eszköz</span></div>
+      <div><strong id="countDevtools">–</strong><span>DevTools rekord</span></div>
+      <div><strong id="countPermanent">–</strong><span>Végleges tiltás</span></div>
+    </section>
+    <div class="dashboard dashboard-layout-v2">
+      <aside class="control-column" data-panel="bans">
+    <div class="card hero">
+      <p class="eyebrow">VEZÉRLŐPULT // BIZTONSÁG</p>
+      <h1>ADMIN <span class="outline">PANEL</span></h1>
+      <p class="lead">Tiltások, eszközök, DevTools-próbálkozások és utolsó látogatók egy helyen.</p>
       <form id="adminForm">
-        <label>Admin jelszó</label>
-        <input name="password" id="password" type="password" placeholder="Admin jelszó" required>
+        <input name="password" id="password" type="hidden">
         <label>IP cím</label>
         <input name="ip" placeholder="1.2.3.4">
+        <label>Tiltás ideje</label>
+        <select name="durationHours" id="durationHours">
+          <option value="1">1 óra</option>
+          <option value="6">6 óra</option>
+          <option value="24" selected>24 óra</option>
+          <option value="48">48 óra</option>
+          <option value="168">7 nap</option>
+          <option value="720">30 nap</option>
+        </select>
+        <label>Tiltás oka (nem kötelező)</label>
+        <input name="reason" maxlength="120" placeholder="Pl. szabályszegés">
         <div class="row">
-          <button type="submit" data-action="ban">IP BAN 24h</button>
-          <button type="submit" data-action="unban">IP UNBAN 24h</button>
+          <button class="btn-danger" type="submit" data-action="ban">Tiltás indítása</button>
+          <button class="btn-success" type="submit" data-action="unban">Tiltás feloldása</button>
         </div>
         <div class="row">
-          <button type="submit" data-action="permanent-ban" style="background-color:#d83c3e;">IP VÉGLEGES BAN</button>
-          <button type="submit" data-action="permanent-unban" style="background-color:#2d7d46;">IP VÉGLEGES FELOLDÁS</button>
+          <button class="btn-danger" type="submit" data-action="permanent-ban">IP VÉGLEGES BAN</button>
+          <button class="btn-success" type="submit" data-action="permanent-unban">IP VÉGLEGES FELOLDÁS</button>
         </div>
       </form>
-      <button id="loadBtn" type="button">Listák betöltése (tiltottak + látogatók)</button>
+      <button id="loadBtn" type="button">Adatok frissítése</button>
       <div class="msg" id="msg"></div>
     </div>
 
-    <div class="card">
+      </aside>
+      <section class="list-column">
+        <nav class="quick-nav" aria-label="Admin részek">
+          <a href="#statusCard" data-panel-link="status">Állapot</a>
+          <a href="#tempCard" data-panel-link="bans">Tiltások</a>
+          <a href="#deviceCard" data-panel-link="devices">Eszközök</a>
+          <a href="#devtoolsCard" data-panel-link="devtools">DevTools</a>
+          <a href="#visitorsCard" data-panel-link="visitors">Látogatók</a>
+        </nav>
+        <label class="search-label" for="adminSearch">Keresés a listákban</label>
+        <input id="adminSearch" class="admin-search" type="search" placeholder="IP, eszköz, oldal vagy város...">
+    <div class="card admin-features-v4" id="insightsCard" data-panel="overview">
+      <h2>Élő áttekintés</h2>
+      <div class="insight-grid">
+        <div><strong id="insightVisitors">–</strong><span>Utolsó látogatások</span></div>
+        <div><strong id="insightUnique">–</strong><span>Egyedi IP</span></div>
+        <div><strong id="insightVpn">–</strong><span>VPN jelzés</span></div>
+        <div><strong id="insightTopPage">–</strong><span>Legnézettebb oldal</span></div>
+      </div>
+      <div id="visitorChart" class="visitor-chart" aria-label="Látogatások óránként"></div>
+      <div class="admin-tools">
+        <button id="exportBtn" type="button">Adatok exportálása</button>
+        <button id="copySummaryBtn" type="button">Összesítés másolása</button>
+        <label class="auto-refresh"><input id="autoRefresh" type="checkbox" checked> Automatikus frissítés 3 mp</label>
+      </div>
+      <p class="muted" id="lastUpdated">Még nincs frissítve.</p>
+      <h2 class="activity-title">Legutóbbi események</h2>
+      <div id="activityFeed" class="activity-feed muted">Bejelentkezés után jelenik meg.</div>
+    </div>
+    <div class="card" id="statusCard" data-panel="status">
       <h2>Állapot</h2>
-      <div id="status" class="muted">Add meg a jelszót, és nyomd meg a „Listák betöltése” gombot.</div>
+      <div id="status" class="muted">Bejelentkezés után az adatok automatikusan betöltődnek.</div>
     </div>
 
-    <div class="card">
-      <h2>Tiltott IP-k (24 órás)</h2>
+    <div class="card" id="tempCard" data-panel="bans">
+      <h2>Tiltott IP-k (24/48 órás)</h2>
       <div id="banned24h" class="muted">–</div>
     </div>
 
-    <div class="card">
+    <div class="card" id="deviceCard" data-panel="devices">
+      <h2>Tiltott eszközök (másik IP-ről sem léphetnek be)</h2>
+      <div id="bannedDevices" class="muted">–</div>
+    </div>
+
+    <div class="card" id="devtoolsCard" data-panel="devtools">
+      <h2>DevTools próbálkozások (5 = 24 órás, 10 = végleges tiltás)</h2>
+      <div id="devtoolsAttempts" class="muted">–</div>
+    </div>
+
+    <div class="card" id="badComboCard" data-panel="devtools">
+      <h2>Riasztások számlálója (rossz kombináció, 5 = 24 órás tiltás, 1 óra után nullázódik)</h2>
+      <div id="badCombAttempts" class="muted">–</div>
+    </div>
+
+    <div class="card" id="permanentCard" data-panel="bans">
       <h2>Véglegesen tiltott IP-k</h2>
       <div id="bannedPermanent" class="muted">–</div>
     </div>
 
-    <div class="card">
+    <div class="card" id="visitorsCard" data-panel="visitors">
       <h2>Utolsó látogatók</h2>
       <div id="visitors" class="muted">–</div>
+    </div>
+      </section>
     </div>
   </div>
 
   <script>
+
+    function showAdminPanel(panel) {
+      document.querySelectorAll('[data-panel]').forEach(el => {
+        el.hidden = el.dataset.panel !== panel;
+      });
+      document.querySelectorAll('[data-panel-link]').forEach(a => {
+        a.classList.toggle('active', a.dataset.panelLink === panel);
+      });
+      const searchWrap = document.querySelector('.search-label');
+      const searchInput = document.getElementById('adminSearch');
+      const showSearch = ['bans','devices','devtools','visitors'].includes(panel);
+      if (searchWrap) searchWrap.hidden = !showSearch;
+      if (searchInput) searchInput.hidden = !showSearch;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    document.querySelectorAll('[data-panel-link]').forEach(a => {
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        showAdminPanel(a.dataset.panelLink);
+        history.replaceState(null, '', '#' + a.dataset.panelLink);
+      });
+    });
+    showAdminPanel(['overview','status','bans','devices','devtools','visitors']
+      .includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview');
     const form = document.getElementById('adminForm');
     const msg = document.getElementById('msg');
     const passwordInput = document.getElementById('password');
+    let lastAdminData = null;
+    let autoRefreshTimer = null;
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -120,7 +456,113 @@
         tr.append(td);
         table.append(tr);
       }
-      container.append(table);
+      const wrap = document.createElement('div'); wrap.className = 'table-wrap'; wrap.append(table); container.append(wrap);
+    }
+
+    function deviceTable(container, rows) {
+      container.textContent = '';
+      if (!rows.length) { container.textContent = 'Nincs tiltott eszköz.'; return; }
+      const table = document.createElement('table');
+      const head = document.createElement('tr');
+      head.append(el('th', 'Eszköz'), el('th', 'IP-k'), el('th', 'Lejárat / ok'), el('th', ''));
+      table.append(head);
+      for (const row of rows) {
+        const tr = document.createElement('tr');
+        tr.append(
+          el('td', row.id + (row.fingerprint ? ' + ujjlenyomat' : '')),
+          el('td', (row.ips || []).join(', ')),
+          el('td', (row.permanent ? 'Végleges' :
+            (row.until ? new Date(row.until).toLocaleString() : '')) +
+            (row.reason ? ' · ' + row.reason : ''))
+        );
+        const td = document.createElement('td');
+        const btn = el('button', 'Feloldás');
+        btn.className = 'small-btn';
+        btn.onclick = async () => {
+          const r = await fetch('/admin/api/unban', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: passwordInput.value, type: 'device', deviceKey: row.key })
+          });
+          msg.textContent = r.ok ? '✅ Eszköz feloldva.' : await r.text();
+          if (r.ok) loadStatus();
+        };
+        td.append(btn);
+        tr.append(td);
+        table.append(tr);
+      }
+      const wrap = document.createElement('div'); wrap.className = 'table-wrap'; wrap.append(table); container.append(wrap);
+    }
+
+    function devtoolsTable(container, rows) {
+      container.textContent = '';
+      if (!rows.length) { container.textContent = 'Nincs rögzített DevTools próbálkozás.'; return; }
+      const table = document.createElement('table');
+      const head = document.createElement('tr');
+      head.append(el('th', 'Próbálkozás'), el('th', 'IP-k'), el('th', 'Állapot / utolsó'), el('th', ''));
+      table.append(head);
+      for (const row of rows) {
+        const tr = document.createElement('tr');
+        const state = row.permanent ? 'Végleges tiltás' :
+          row.temporaryBanUntil ? '24 órás tiltás: ' + new Date(row.temporaryBanUntil).toLocaleString() :
+          row.count >= 5 ? 'Tiltás lejárt, számláló megmaradt' : 'Figyelmeztetés';
+        tr.append(
+          el('td', row.count + '/10'),
+          el('td', (row.ips || []).join(', ')),
+          el('td', state + ' · ' + new Date(row.lastAt).toLocaleString() +
+            (row.lastPage ? ' · ' + row.lastPage : ''))
+        );
+        const td = document.createElement('td');
+        const btn = el('button', 'Nullázás + feloldás');
+        btn.className = 'small-btn';
+        btn.onclick = async () => {
+          const r = await fetch('/admin/api/unban', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              password: passwordInput.value,
+              type: 'devtools',
+              devtoolsId: row.id,
+              ip: (row.ips || [])[0] || ''
+            })
+          });
+          msg.textContent = r.ok ? '✅ DevTools számláló nullázva és tiltás feloldva.' : await r.text();
+          if (r.ok) loadStatus();
+        };
+        td.append(btn);
+        tr.append(td);
+        table.append(tr);
+      }
+      const wrap = document.createElement('div'); wrap.className = 'table-wrap'; wrap.append(table); container.append(wrap);
+    }
+
+    function badComboTable(container, rows) {
+      container.textContent = '';
+      if (!rows.length) { container.textContent = 'Nincs rögzített rossz kombináció.'; return; }
+      const table = document.createElement('table');
+      const head = document.createElement('tr');
+      head.append(el('th', 'Figyelmeztetés'), el('th', 'IP'), el('th', 'Utolsó'), el('th', ''));
+      table.append(head);
+      for (const row of rows) {
+        const tr = document.createElement('tr');
+        tr.append(el('td', row.count + '/' + row.max), el('td', row.ip), el('td', new Date(row.lastAt).toLocaleString()));
+        const td = document.createElement('td');
+        const btn = el('button', 'Nullázás + feloldás');
+        btn.className = 'small-btn';
+        btn.onclick = async () => {
+          const r = await fetch('/admin/api/unban', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: passwordInput.value, type: 'badcombo', ip: row.ip })
+          });
+          msg.textContent = r.ok ? '✅ Riasztás számláló nullázva.' : await r.text();
+          if (r.ok) loadStatus();
+        };
+        td.append(btn);
+        tr.append(td);
+        table.append(tr);
+      }
+      const wrap = document.createElement('div'); wrap.className = 'table-wrap'; wrap.append(table); container.append(wrap);
     }
 
     async function loadStatus() {
@@ -130,9 +572,15 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: passwordInput.value })
       });
-      if (!r.ok) { msg.textContent = await r.text(); return; }
+      if (!r.ok) { msg.textContent = await r.text(); return r.status; }
       const data = await r.json();
+      lastAdminData = data;
+      renderInsights(data);
       msg.textContent = '✅ Betöltve.';
+      document.getElementById('countTemp').textContent = data.banned24h.length;
+      document.getElementById('countDevices').textContent = (data.bannedDevices || []).length;
+      document.getElementById('countDevtools').textContent = (data.devtoolsAttempts || []).length;
+      document.getElementById('countPermanent').textContent = data.bannedPermanent.length;
       document.getElementById('status').textContent =
         'Verzió: ' + data.version +
         ' · Futásidő: ' + Math.floor(data.uptimeSeconds / 60) + ' perc' +
@@ -141,10 +589,16 @@
       banTable(document.getElementById('banned24h'), data.banned24h, 'temp');
       banTable(document.getElementById('bannedPermanent'),
         data.bannedPermanent.map(ip => ({ ip })), 'permanent');
+      deviceTable(document.getElementById('bannedDevices'),
+        data.bannedDevices || []);
+      devtoolsTable(document.getElementById('devtoolsAttempts'),
+        data.devtoolsAttempts || []);
+      badComboTable(document.getElementById('badCombAttempts'),
+        data.badCombAttempts || []);
 
       const visitorsDiv = document.getElementById('visitors');
       visitorsDiv.textContent = '';
-      if (!data.visitors.length) { visitorsDiv.textContent = 'Még nincs látogató.'; return; }
+      if (!data.visitors.length) { visitorsDiv.textContent = 'Még nincs látogató.'; filterAdminRows(); return true; }
       const table = document.createElement('table');
       const head = document.createElement('tr');
       head.append(el('th', 'Idő'), el('th', 'IP'), el('th', 'Oldal'), el('th', 'Hely'), el('th', 'VPN'));
@@ -160,10 +614,218 @@
         );
         table.append(tr);
       }
-      visitorsDiv.append(table);
+      const visitorsWrap = document.createElement('div'); visitorsWrap.className = 'table-wrap'; visitorsWrap.append(table); visitorsDiv.append(visitorsWrap);
+      filterAdminRows();
+      return true;
     }
 
+    function renderInsights(data) {
+      const visitors = data.visitors || [];
+      document.getElementById('insightVisitors').textContent = visitors.length;
+      document.getElementById('insightUnique').textContent = new Set(visitors.map(v => v.ip)).size;
+      document.getElementById('insightVpn').textContent = visitors.filter(v => v.vpn).length;
+      const pageCounts = {};
+      visitors.forEach(v => { pageCounts[v.page || '/'] = (pageCounts[v.page || '/'] || 0) + 1; });
+      const topPage = Object.entries(pageCounts).sort((a,b) => b[1] - a[1])[0];
+      document.getElementById('insightTopPage').textContent = topPage ? topPage[0] : '–';
+      document.getElementById('lastUpdated').textContent = 'Utolsó frissítés: ' + new Date().toLocaleTimeString();
+
+      const chart = document.getElementById('visitorChart');
+      chart.textContent = '';
+      const now = new Date();
+      const buckets = Array.from({ length: 12 }, (_, i) => {
+        const d = new Date(now.getTime() - (11 - i) * 3600000);
+        return { label: String(d.getHours()).padStart(2,'0'), count: 0, hour: d.getHours(), day: d.getDate() };
+      });
+      visitors.forEach(v => {
+        const d = new Date(v.time);
+        const bucket = buckets.find(b => b.hour === d.getHours() && b.day === d.getDate());
+        if (bucket) bucket.count++;
+      });
+      const max = Math.max(1, ...buckets.map(b => b.count));
+      buckets.forEach(bucket => {
+        const wrap = document.createElement('div'); wrap.className = 'chart-bar';
+        wrap.title = bucket.label + ':00 · ' + bucket.count + ' látogatás';
+        const bar = document.createElement('i'); bar.style.height = Math.max(4, bucket.count / max * 76) + 'px';
+        const label = document.createElement('span'); label.textContent = bucket.label;
+        wrap.append(bar, label); chart.append(wrap);
+      });
+
+      const events = [];
+      visitors.slice(0, 8).forEach(v => events.push({ at: v.time, text: 'Látogatás · ' + v.ip + ' · ' + (v.page || '/') + (v.vpn ? ' · VPN' : '') }));
+      (data.devtoolsAttempts || []).forEach(r => events.push({ at: r.lastAt, text: 'DevTools · ' + r.count + '/10 · ' + (r.ips || []).join(', ') }));
+      (data.banned24h || []).forEach(r => events.push({ at: r.until, text: 'Aktív tiltás · ' + r.ip + (r.reason ? ' · ' + r.reason : '') }));
+      events.sort((a,b) => new Date(b.at) - new Date(a.at));
+      const feed = document.getElementById('activityFeed');
+      feed.textContent = '';
+      if (!events.length) { feed.textContent = 'Nincs esemény.'; return; }
+      events.slice(0, 10).forEach(event => {
+        const row = document.createElement('div'); row.className = 'activity-item';
+        const text = document.createElement('span'); text.textContent = event.text;
+        const time = document.createElement('time'); time.textContent = new Date(event.at).toLocaleString();
+        row.append(text, time); feed.append(row);
+      });
+    }
+
+    function setupAutoRefresh() {
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = setInterval(() => {
+        if (!appView.hidden && document.getElementById('autoRefresh').checked) loadStatus();
+      }, 3000);
+    }
+
+    function filterAdminRows() {
+      const query = document.getElementById('adminSearch').value.trim().toLowerCase();
+      document.querySelectorAll('.list-column table tr').forEach((row, index) => {
+        if (row.querySelector('th')) { row.style.display = ''; return; }
+        row.style.display = !query || row.textContent.toLowerCase().includes(query) ? '' : 'none';
+      });
+    }
+    document.getElementById('adminSearch').addEventListener('input', filterAdminRows);
+    document.getElementById('exportBtn').addEventListener('click', () => {
+      if (!lastAdminData) return;
+      const blob = new Blob([JSON.stringify(lastAdminData, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'szaby-admin-export.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+    document.getElementById('copySummaryBtn').addEventListener('click', async () => {
+      if (!lastAdminData) return;
+      const text = 'SZABY admin összesítés\n' +
+        'Ideiglenes tiltás: ' + lastAdminData.banned24h.length + '\n' +
+        'Tiltott eszköz: ' + (lastAdminData.bannedDevices || []).length + '\n' +
+        'DevTools rekord: ' + (lastAdminData.devtoolsAttempts || []).length + '\n' +
+        'Végleges tiltás: ' + lastAdminData.bannedPermanent.length + '\n' +
+        'Összes látogatás: ' + lastAdminData.counter.totalVisits;
+      await navigator.clipboard.writeText(text);
+      msg.textContent = '✅ Összesítés másolva.';
+    });
     document.getElementById('loadBtn').addEventListener('click', loadStatus);
+
+    const loginView = document.getElementById('loginView');
+    const appView = document.getElementById('appView');
+    const loginForm = document.getElementById('loginForm');
+    const loginPassword = document.getElementById('loginPassword');
+    const loginMsg = document.getElementById('loginMsg');
+
+    async function tryLogin(password, silent) {
+      passwordInput.value = password;
+      if (!silent) loginMsg.textContent = 'Bejelentkezés...';
+      let result = await loadStatus();
+      if (result !== true && result !== 401 && result !== 403) {
+        await new Promise(resolve => setTimeout(resolve, 2500));
+        result = await loadStatus();
+      }
+      const ok = result === true;
+      if (ok) {
+        localStorage.setItem('szaby_admin_password', password);
+        loginView.hidden = true;
+        appView.hidden = false;
+        setupAutoRefresh();
+        loginMsg.textContent = '';
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        passwordInput.value = '';
+        if (result === 401 || result === 403) localStorage.removeItem('szaby_admin_password');
+        document.documentElement.classList.remove('has-admin-login'); loginView.hidden = false;
+        appView.hidden = true;
+        if (!silent) loginMsg.textContent = msg.textContent || 'Hibás jelszó vagy a szerver nem érhető el.';
+      }
+      return ok;
+    }
+
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await tryLogin(loginPassword.value, false);
+    });
+
+    document.getElementById('logoutBtn').addEventListener('click', () => {
+      localStorage.removeItem('szaby_admin_password');
+      passwordInput.value = '';
+      loginPassword.value = '';
+      appView.hidden = true;
+      document.documentElement.classList.remove('has-admin-login'); loginView.hidden = false;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    const savedPassword = localStorage.getItem('szaby_admin_password');
+    if (savedPassword) tryLogin(savedPassword, true);
   </script>
+
+    <!-- ===== SZABY ÚJÉVI TÉMA script — lásd a head-ben lévő megjegyzést ===== -->
+    <script>
+      (function () {
+        // 2027. január 4. vége után a téma magától kikapcsol.
+        var NY_END = new Date('2027-01-05T00:00:00');
+        var banner = document.getElementById('szaby-newyear-banner');
+        if (new Date() >= NY_END) { if (banner) banner.remove(); return; }
+        document.body.classList.add('szaby-newyear');
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        var canvas = document.createElement('canvas');
+        canvas.id = 'szaby-newyear-canvas';
+        canvas.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(canvas);
+        var ctx = canvas.getContext('2d');
+        var W = 0, H = 0, flakes = [], sparks = [], lastBurst = 0, raf = 0;
+        function resize() {
+          var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+          W = window.innerWidth; H = window.innerHeight;
+          canvas.width = W * dpr; canvas.height = H * dpr;
+          canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          var count = Math.min(90, Math.round(W / 14));
+          flakes = [];
+          for (var i = 0; i < count; i++) flakes.push({
+            x: Math.random() * W, y: Math.random() * H,
+            r: 0.8 + Math.random() * 2.1, s: 0.35 + Math.random() * 0.9,
+            drift: Math.random() * Math.PI * 2, gold: Math.random() < 0.3
+          });
+        }
+        function burst(now) {
+          var cx = W * (0.15 + Math.random() * 0.7), cy = H * (0.12 + Math.random() * 0.3);
+          var colors = ['#f3d27a', '#ffffff', '#ff8fa3', '#d4af37'];
+          for (var i = 0; i < 42; i++) {
+            var a = (Math.PI * 2 * i) / 42 + Math.random() * 0.15;
+            var v = 1.4 + Math.random() * 2.6;
+            sparks.push({ x: cx, y: cy, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+              life: 1, color: colors[i % colors.length] });
+          }
+          lastBurst = now;
+        }
+        function frame(now) {
+          raf = requestAnimationFrame(frame);
+          if (document.hidden) return;
+          ctx.clearRect(0, 0, W, H);
+          for (var i = 0; i < flakes.length; i++) {
+            var f = flakes[i];
+            f.y += f.s; f.drift += 0.008; f.x += Math.sin(f.drift) * 0.35;
+            if (f.y > H + 4) { f.y = -4; f.x = Math.random() * W; }
+            ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+            ctx.fillStyle = f.gold ? 'rgba(243,210,122,.85)' : 'rgba(255,255,255,.8)';
+            ctx.fill();
+          }
+          if (now - lastBurst > 3400) burst(now);
+          sparks = sparks.filter(function (p) { return p.life > 0.02; });
+          for (var j = 0; j < sparks.length; j++) {
+            var p = sparks[j];
+            p.x += p.vx; p.y += p.vy; p.vy += 0.035; p.vx *= 0.985; p.life *= 0.965;
+            ctx.globalAlpha = Math.max(p.life, 0);
+            ctx.beginPath(); ctx.arc(p.x, p.y, 1.7, 0, Math.PI * 2);
+            ctx.fillStyle = p.color; ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        }
+        resize();
+        window.addEventListener('resize', resize);
+        raf = requestAnimationFrame(frame);
+        setTimeout(function () {
+          cancelAnimationFrame(raf);
+          canvas.remove();
+        }, Math.max(0, NY_END - new Date()));
+      })();
+    </script>
+    <!-- ===== /SZABY ÚJÉVI TÉMA script ===== -->
 </body>
 </html>

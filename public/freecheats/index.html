@@ -3,95 +3,124 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Szaby Hub - Winter Edition</title>
+    <!-- IP/VPN/eszköz ellenőrzés és Discord naplózás már az oldal
+         megnyitásakor indul, a szabályzat elfogadása előtt. -->
+    <script src="/heartbeat.js?v=20261212-smart-device-profile"></script>
+    <title>SZABY HUB | Fekete kiadás</title>
 
     <noscript>
         <meta http-equiv="refresh" content="0; url=https://www.google.com">
     </noscript>
 
-    <script src="https://cdn.jsdelivr.net/npm/devtools-detector@2.0.14/lib/devtools-detector.min.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500&family=Outfit:wght@500;700;800&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
 
-    <link rel="stylesheet" href="/freecheats/style.css">
+    <link rel="stylesheet" href="/freecheats/style.css?v=20261213-black-hub4">
 
     <script>
-        // === A. AZONNALI ELLENŐRZÉS ===
-        try {
-            if (sessionStorage.getItem('banned') === 'true') {
-                window.location.replace("https://www.google.com");
-            }
-        } catch(e) {}
+        // === VÉDELEM: téves átirányítás nélkül ===
+        // A szerver már beengedte az oldalt, ezért egy beragadt kliens
+        // jelölés nem büntethet újra. A tiltásról a szerver dönt.
+        try { sessionStorage.removeItem('banned'); } catch(e) {}
+        var szabyPunished = false;
 
-        // === B. BÜNTETŐ FÜGGVÉNY ===
         function stoppp(celpont) {
+            if (szabyPunished) return;
+            szabyPunished = true;
             try { sessionStorage.setItem('banned', 'true'); } catch(e) {}
-            
-            document.documentElement.innerHTML = ""; 
+            document.documentElement.innerHTML = "";
             document.documentElement.style.backgroundColor = "black";
-            
-            const vegsoLink = celpont || 'https://www.google.com';
-            
-            window.location.replace(vegsoLink);
+            window.location.replace(celpont || 'https://www.google.com');
         }
 
-        // === C. OLDAL MEGJELENÍTÉSE ===
+        // Az oldal mindig megjelenik; a jelölés nem rejtheti el.
         document.addEventListener("DOMContentLoaded", function() {
-            if (!sessionStorage.getItem('banned')) {
-                document.documentElement.style.display = 'block';
-            }
+            document.documentElement.style.display = 'block';
         });
-        setTimeout(() => {
-            if (!sessionStorage.getItem('banned')) document.documentElement.style.display = 'block';
+        setTimeout(function() {
+            document.documentElement.style.display = 'block';
         }, 100);
 
-        // === D. INPUT VÉDELEM ===
+        // === INPUT VÉDELEM (valódi billentyűkombináció büntet) ===
         document.onkeydown = function(e) {
-            if (
-                e.keyCode == 123 || // F12
-                (e.ctrlKey && e.keyCode == 'S'.charCodeAt(0)) || // Mentés
-                (e.ctrlKey && e.keyCode == 'U'.charCodeAt(0)) || // Forrás
-                (e.ctrlKey && e.shiftKey && e.keyCode == 'I'.charCodeAt(0)) || 
-                (e.ctrlKey && e.shiftKey && e.keyCode == 'J'.charCodeAt(0)) || 
-                (e.ctrlKey && e.shiftKey && e.keyCode == 'C'.charCodeAt(0))
-            ) {
-                e.preventDefault(); 
-                stoppp('https://www.google.com'); 
+            var key = (e.key || '').toLowerCase();
+            var devtoolsKey = e.keyCode == 123 || key === 'f12' ||
+                ((e.ctrlKey || e.metaKey) && e.shiftKey &&
+                    (key === 'i' || key === 'j' || key === 'c'));
+            if (devtoolsKey) {
+                e.preventDefault();
+                if (typeof window.__szabyDevtoolsAttempt === 'function') {
+                    window.__szabyDevtoolsAttempt('key');
+                } else {
+                    window.location.replace('/biztonsagi-figyelmeztetes.html');
+                }
+                return false;
+            }
+            if ((e.ctrlKey || e.metaKey) && (key === 's' || key === 'u' || key === 'p')) {
+                e.preventDefault();
                 return false;
             }
         };
-        
-        document.addEventListener('contextmenu', event => event.preventDefault());
+        document.addEventListener('contextmenu', function(event) { event.preventDefault(); });
 
-        // === E. DEVTOOLS DETEKTOR ===
-        if (typeof devtoolsDetector !== 'undefined') {
-            devtoolsDetector.addListener(function(isOpen) {
-                if (isOpen) stoppp('https://www.google.com');
-            });
-            devtoolsDetector.launch();
-        } else {
-            stoppp();
-        }
+        // === DEVTOOLS DETEKTOR ===
+        // A saját /devtools-guard.js több független jelet mér, mobilon és
+        // külön lapon csatolt DevTools esetén is. Egyetlen téves jel vagy
+        // külső CDN hiba nem számíthat próbálkozásnak; csak megerősített
+        // jelzés kerül a szerveroldali számlálóba. 1-4: figyelmeztető
+        // oldal, 5: 24 órás tiltás, összesen 10: végleges tiltás.
 
-        // === F. VISSZA GOMB VÉDELEM ===
+        // === VISSZA GOMB / BFCACHE ===
+        // Csak egyszer töltünk újra, hogy a szerver döntsön; hurok nincs,
+        // mert friss betöltésnél az esemény nem persisted.
         window.addEventListener('pageshow', function(event) {
-            if (event.persisted || sessionStorage.getItem('banned') === 'true') {
-                window.location.reload(); 
+            if (event.persisted && !szabyPunished) {
+                window.location.reload();
             }
         });
     </script>
+    <script src="/devtools-guard.js?v=20261213-strict-desktop1"></script>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="shortcut icon" href="/favicon.svg">
+
+    <!-- ===== SZABY ÚJÉVI TÉMA (2027) — egy blokkban eltávolítható =====
+         Csak kinézet az oldal minden részén: fekete alap + arany,
+         hóesés/tűzijáték. Működést, védelmet nem érint.
+         2027. január 4. után magától kikapcsol. -->
+    <style>
+        #szaby-newyear-canvas { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
+        #szaby-newyear-banner {
+            position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+            z-index: 90; display: flex; align-items: center; justify-content: center;
+            gap: 12px; width: fit-content; max-width: calc(100vw - 24px);
+            padding: 8px 18px; border: 1px solid rgba(212,175,55,.55);
+            border-radius: 999px; pointer-events: none; white-space: nowrap;
+            background: linear-gradient(145deg, rgba(212,175,55,.18), rgba(0,0,0,.72));
+            color: #f3d27a; font-family: Inter, system-ui, sans-serif;
+            font-weight: 900; letter-spacing: .24em; font-size: .68rem;
+            text-transform: uppercase; box-shadow: 0 14px 40px rgba(0,0,0,.5);
+        }
+        #szaby-newyear-banner .ny-year { color: #fff; }
+        body.szaby-newyear ::selection { background: #d4af37; color: #171106; }
+        body.szaby-newyear h1, body.szaby-newyear h2 { text-shadow: 0 0 34px rgba(212,175,55,.22); }
+        body.szaby-newyear a:hover { color: #f3d27a; }
+        @media (max-width: 560px) { #szaby-newyear-banner { letter-spacing: .16em; font-size: .6rem; padding: 7px 13px; gap: 8px; } }
+    </style>
+    <!-- ===== /SZABY ÚJÉVI TÉMA ===== -->
 </head>
 <body class="selection:bg-transparent">
+    <div id="szaby-newyear-banner" aria-label="Újévi köszöntő"><span aria-hidden="true">✦</span><span>Boldog Új Évet</span><span class="ny-year">2027</span><span aria-hidden="true">✦</span></div>
 
-    <div class="fixed inset-0 -z-20 bg-[#0b0f14]">
-        <div class="snowflakes"></div>
+
+    <div class="fixed inset-0 -z-20 bg-[#030304]">
+        
         <div class="absolute top-[-10%] right-[-5%] w-[600px] h-[600px] bg-red-600/10 rounded-full blur-[100px]"></div>
-        <div class="absolute bottom-[10%] left-[-5%] w-[500px] h-[500px] bg-emerald-600/10 rounded-full blur-[120px]"></div>
+        <div class="absolute bottom-[10%] left-[-5%] w-[500px] h-[500px] bg-cyan-400/10 rounded-full blur-[120px]"></div>
     </div>
 
     <div id="warningPopup" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/95 backdrop-blur-md p-6 fade-in-up" style="display: flex;">
@@ -125,22 +154,22 @@
         </div>
     </div>
 
-    <nav class="sticky top-0 z-50 border-b border-white/10 bg-[#0b0f14]/80 backdrop-blur-xl">
+    <nav class="sticky top-0 z-50 border-b border-white/10 bg-[#030304]/80 backdrop-blur-xl">
         <div class="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
             <div class="flex items-center gap-3">
                 <div class="bg-gradient-to-br from-red-600 to-red-800 w-10 h-10 rounded-xl flex items-center justify-center shadow-lg shadow-red-900/20">
-                    <i data-lucide="snowflake" class="text-white w-5 h-5"></i>
+                    <span class="hub-brand-mark">S</span>
                 </div>
                 <div>
-                    <h1 class="font-bold text-lg tracking-tight text-white font-heading">SZABY <span class="text-sky-400">HUB</span></h1>
-                    <span class="text-[10px] text-gray-400 font-mono tracking-widest uppercase">Winter Edition</span>
+                    <h1 class="font-bold text-lg tracking-tight text-white font-heading">SZABY <span class="hub-outline">HUB</span></h1>
+                    <span class="text-[10px] text-gray-400 font-mono tracking-widest uppercase">Black Edition</span>
                 </div>
             </div>
             
             <a href="https://discord.gg/RwsFau5YSu" target="_blank" 
                class="hidden sm:flex items-center gap-2 px-5 py-2 glass-card rounded-full font-bold text-xs hover:bg-white/10 text-sky-200 border-sky-500/20">
                 <i data-lucide="gift" class="w-4 h-4"></i>
-                AJÁNDÉKOK (DISCORD)
+                DISCORD KÖZÖSSÉG
             </a>
         </div>
     </nav>
@@ -150,14 +179,13 @@
             <div>
                 <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 text-[10px] font-bold tracking-widest mb-3">
                     <span class="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
-                    DECEMBERI KIADÁS
+                    SAJÁT FREKVENCIA // 99
                 </div>
                 <h2 class="text-4xl md:text-6xl font-extrabold mb-4 leading-tight">
-                    Fagyos <span class="text-transparent bg-clip-text bg-gradient-to-r from-sky-400 to-indigo-400">Modok.</span><br>
-                    Forró <span class="text-transparent bg-clip-text bg-gradient-to-r from-red-400 to-orange-400">Funkciók.</span>
+                    SZABY<br><span class="hub-outline">HUB</span>
                 </h2>
                 <p class="text-gray-400 max-w-lg text-lg">
-                    Ünnepi frissítések a kedvenc játékaidhoz. Észlelhetetlen és biztonságos, mint mindig.
+                    Fekete, gyors és letisztult felület. Válassz játékot, nézd meg a funkciókat, és töltsd le egy kattintással.
                 </p>
             </div>
             <div class="glass-card p-1.5 rounded-xl flex gap-1">
@@ -166,6 +194,30 @@
                 <button onclick="filterGames('RDR2', this)" class="category-btn px-5 py-2 rounded-lg text-sm font-medium text-gray-400 hover:text-white">RDR2</button>
             </div>
         </div>
+        <section class="hub-stats-v4" aria-label="Hub adatok">
+            <div><strong>03</strong><span>Elérhető játék</span></div>
+            <div><strong>99</strong><span>Saját frekvencia</span></div>
+            <div><strong>♥</strong><span>Kedvencek mentése</span></div>
+            <div><strong>1</strong><span>Kattintásos letöltés</span></div>
+        </section>
+        <div class="hub-marquee" aria-hidden="true">SZABY HUB ✦ SAJÁT FREKVENCIA ✦ TISZTA TELJESÍTMÉNY ✦ VALÓDI KARAKTER</div>
+        <section id="hubToolbar" class="hub-toolbar" aria-label="Hub keresés és szűrés">
+            <label class="hub-search">
+                <span>Keresés</span>
+                <input id="gameSearch" type="search" placeholder="Játék, funkció vagy verzió...">
+            </label>
+            <label class="hub-sort">
+                <span>Rendezés</span>
+                <select id="gameSort">
+                    <option value="featured">Kiemelt sorrend</option>
+                    <option value="az">Név A–Z</option>
+                    <option value="za">Név Z–A</option>
+                    <option value="features">Legtöbb funkció</option>
+                </select>
+            </label>
+            <button id="favoritesOnly" class="hub-fav-filter" type="button" aria-pressed="false">♡ Kedvencek</button>
+            <strong id="gameCount" class="hub-count">–</strong>
+        </section>
         <div id="gamesGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8"></div>
     </main>
 
@@ -173,9 +225,9 @@
         <div class="max-w-7xl mx-auto px-6 flex flex-col md:flex-row justify-between items-center gap-6">
             <div class="text-center md:text-left">
                 <h4 class="font-bold text-white font-heading mb-1 flex items-center gap-2 justify-center md:justify-start">
-                    <i data-lucide="tree-pine" class="w-4 h-4 text-emerald-500"></i> SZABY PROJECT
+                    <span class="hub-brand-mark small">S</span> SZABY PROJECT
                 </h4>
-                <p class="text-gray-600 text-xs">© <span id="year"></span> Kellemes Ünnepeket Kívánunk!</p>
+                <p class="text-gray-600 text-xs">© <span id="year"></span> SZABY · Tiszta teljesítmény. Valódi karakter.</p>
             </div>
             <div class="flex gap-6 text-gray-500 text-sm">
                 <a href="#" class="hover:text-sky-400 transition-colors">Támogatás</a>
@@ -185,7 +237,7 @@
     </footer>
 
     <div id="downloadModal" class="fixed inset-0 z-[100] hidden items-center justify-center p-4">
-        <div onclick="closeModal()" class="absolute inset-0 bg-[#0b0f14]/90 backdrop-blur-lg transition-opacity cursor-pointer"></div>
+        <div onclick="closeModal()" class="absolute inset-0 bg-[#030304]/90 backdrop-blur-lg transition-opacity cursor-pointer"></div>
         <div class="relative w-full max-w-5xl bg-[#13171c] border border-white/10 rounded-3xl shadow-2xl overflow-hidden flex flex-col lg:flex-row max-h-[90vh] animate-[zoomIn_0.3s_ease-out]">
             <div class="w-full lg:w-2/3 bg-black relative border-b lg:border-r border-white/10">
                 <div class="video-wrapper w-full h-full">
@@ -216,16 +268,117 @@
     </div>
     </div>
 
+
+    <script src="/freecheats/script.js"></script>
+    <script src="/freecheats/extra.js"></script>
+    
+    <noscript><div style="position:fixed;inset:0;z-index:999999;display:grid;place-items:center;padding:24px;background:#030304;color:#fff;font-family:system-ui,sans-serif;text-align:center"><div><h1>⚠ Scriptek szükségesek</h1><p>A védelmi scriptek letiltása tilos. Engedélyezd a JavaScriptet, majd frissítsd az oldalt.</p></div></div></noscript>
     <script>
-        function scriptError() {
-            // A te saját 'stoppp' függvényedet hívjuk meg
-            // Ez fekete képernyőt ad és átirányít a Google-re
-            stoppp('https://www.google.com');
+      (function () {
+        var reported = false;
+        function scriptsOk() {
+          return !!(window.__szabyHeartbeat && window.__szabyDevtoolsGuard && window.__szabyExtra);
         }
+        function checkScripts() {
+          var overlay = document.getElementById('szaby-script-gate');
+          if (scriptsOk()) {
+            if (overlay) overlay.remove();
+            return;
+          }
+          if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'szaby-script-gate';
+            overlay.setAttribute('role', 'alert');
+            overlay.style.cssText = 'position:fixed;inset:0;z-index:999998;display:grid;place-items:center;padding:24px;background:rgba(3,3,4,.97);color:#fff;font-family:system-ui,sans-serif;text-align:center';
+            overlay.innerHTML = '<div style="max-width:520px"><h1 style="margin:0 0 14px">⚠ Ezt ne csináld!</h1><p style="color:#d7dae0;line-height:1.65">A weboldal védelmi scriptjei nem futnak. A scriptek letiltása vagy blokkolása tilos, és a tiltás megkerülésére sem használható.</p><p style="color:#ff8fa3;font-weight:800;line-height:1.6">Engedélyezd a scripteket, majd frissítsd az oldalt. Ismételt próbálkozás tiltást eredményezhet.</p></div>';
+            document.body.appendChild(overlay);
+          }
+          if (!reported) {
+            reported = true;
+            fetch('__SZABY_REPORT_PATH__', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ reason: 'Védelmi script blokkolva (script letiltása)', page: window.location.pathname })
+            }).catch(function () {});
+          }
+        }
+        setTimeout(checkScripts, 15000);
+        setInterval(checkScripts, 3000);
+      })();
     </script>
 
-    <script src="/freecheats/script.js" onerror="scriptError()"></script>
-    <script src="/freecheats/extra.js" onerror="scriptError()"></script>
-    
+    <!-- ===== SZABY ÚJÉVI TÉMA script — lásd a head-ben lévő megjegyzést ===== -->
+    <script>
+      (function () {
+        // 2027. január 4. vége után a téma magától kikapcsol.
+        var NY_END = new Date('2027-01-05T00:00:00');
+        var banner = document.getElementById('szaby-newyear-banner');
+        if (new Date() >= NY_END) { if (banner) banner.remove(); return; }
+        document.body.classList.add('szaby-newyear');
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        var canvas = document.createElement('canvas');
+        canvas.id = 'szaby-newyear-canvas';
+        canvas.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(canvas);
+        var ctx = canvas.getContext('2d');
+        var W = 0, H = 0, flakes = [], sparks = [], lastBurst = 0, raf = 0;
+        function resize() {
+          var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+          W = window.innerWidth; H = window.innerHeight;
+          canvas.width = W * dpr; canvas.height = H * dpr;
+          canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          var count = Math.min(90, Math.round(W / 14));
+          flakes = [];
+          for (var i = 0; i < count; i++) flakes.push({
+            x: Math.random() * W, y: Math.random() * H,
+            r: 0.8 + Math.random() * 2.1, s: 0.35 + Math.random() * 0.9,
+            drift: Math.random() * Math.PI * 2, gold: Math.random() < 0.3
+          });
+        }
+        function burst(now) {
+          var cx = W * (0.15 + Math.random() * 0.7), cy = H * (0.12 + Math.random() * 0.3);
+          var colors = ['#f3d27a', '#ffffff', '#ff8fa3', '#d4af37'];
+          for (var i = 0; i < 42; i++) {
+            var a = (Math.PI * 2 * i) / 42 + Math.random() * 0.15;
+            var v = 1.4 + Math.random() * 2.6;
+            sparks.push({ x: cx, y: cy, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+              life: 1, color: colors[i % colors.length] });
+          }
+          lastBurst = now;
+        }
+        function frame(now) {
+          raf = requestAnimationFrame(frame);
+          if (document.hidden) return;
+          ctx.clearRect(0, 0, W, H);
+          for (var i = 0; i < flakes.length; i++) {
+            var f = flakes[i];
+            f.y += f.s; f.drift += 0.008; f.x += Math.sin(f.drift) * 0.35;
+            if (f.y > H + 4) { f.y = -4; f.x = Math.random() * W; }
+            ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+            ctx.fillStyle = f.gold ? 'rgba(243,210,122,.85)' : 'rgba(255,255,255,.8)';
+            ctx.fill();
+          }
+          if (now - lastBurst > 3400) burst(now);
+          sparks = sparks.filter(function (p) { return p.life > 0.02; });
+          for (var j = 0; j < sparks.length; j++) {
+            var p = sparks[j];
+            p.x += p.vx; p.y += p.vy; p.vy += 0.035; p.vx *= 0.985; p.life *= 0.965;
+            ctx.globalAlpha = Math.max(p.life, 0);
+            ctx.beginPath(); ctx.arc(p.x, p.y, 1.7, 0, Math.PI * 2);
+            ctx.fillStyle = p.color; ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        }
+        resize();
+        window.addEventListener('resize', resize);
+        raf = requestAnimationFrame(frame);
+        setTimeout(function () {
+          cancelAnimationFrame(raf);
+          canvas.remove();
+        }, Math.max(0, NY_END - new Date()));
+      })();
+    </script>
+    <!-- ===== /SZABY ÚJÉVI TÉMA script ===== -->
 </body>
 </html>
